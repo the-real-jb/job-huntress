@@ -1,0 +1,1256 @@
+
+Handoff Document: AI Consulting Opportunity Copilot
+
+1. Project Summary
+
+Task: Build a human-in-the-loop automation system that helps identify, score, tailor, track, and prepare applications for AI consulting, contract, freelance, and staffing opportunities.
+
+The tool should support a job seeker with a background in:
+
+- Software Development Engineer in Test / QA automation
+- Playwright, Cypress, API testing, regression testing, CI/CD
+- Fintech backend/frontend testing
+- Observability pipelines
+- AI workflow automation
+- AI security and governance interest
+- LLM evaluation, RAG testing, agentic AI testing, and AI quality engineering as target market areas
+- Passion for learning and adept at developing new skills
+
+The system must not automatically submit applications on job boards, bypass CAPTCHAs, scrape behind logins, impersonate the user, or mass-spam recruiters.
+
+Instead, it should:
+
+1. Ingest job leads.
+2. Parse and normalize job descriptions.
+3. Score role fit.
+4. Recommend the best resume variant.
+5. Generate tailored application materials.
+6. Track applications and follow-ups.
+7. Present a human approval queue.
+8. Prepare the user to manually submit high-quality applications.
+
+---
+
+2. Product Name
+
+Working name:
+
+ai-consulting-opportunity-copilot
+
+Alternate names:
+
+application-copilot
+ai-contract-hunter
+consulting-lead-copilot
+
+---
+
+3. Core Goal
+
+Help the user efficiently apply to high-value AI consulting and contract opportunities without sacrificing quality or violating job board terms.
+
+Primary target roles include:
+
+LLM Evaluation Consultant
+AI QA Engineer Contract
+GenAI Test Automation Engineer
+AI Governance Consultant
+Agentic AI Security Consultant
+AI Red Team Consultant
+RAG Testing Consultant
+LLMOps Consultant
+AI Observability Engineer
+Prompt Injection Assessment Consultant
+AI Model Risk Consultant
+AI Quality Engineer
+AI Assurance Consultant
+AI Validation Engineer
+AI Governance and Privacy Consultant
+Senior SDET with AI / GenAI exposure
+
+Preferred locations:
+
+Greenville / Spartanburg, SC
+Charlotte / Fort Mill, NC / SC
+Atlanta / Alpharetta, GA
+Fully remote U.S.
+
+Minimum target compensation:
+
+$40/hour or higher
+
+Preferred work types:
+
+W2 contract
+1099 contract
+Contract-to-hire
+Consulting engagement
+Fractional consulting
+Freelance project
+Remote full-time contract
+Hybrid contract in target cities
+
+---
+
+4. Non-Negotiable Constraints
+
+The tool must not:
+
+- Auto-submit applications to Indeed, LinkedIn, Dice, or other job boards.
+- Bypass CAPTCHA or anti-bot controls.
+- Scrape behind authenticated sessions unless explicitly supported by an official API or export.
+- Send recruiter messages without explicit user approval.
+- Fabricate experience, certifications, degrees, or compensation history.
+- Create fake identities or alternate profiles.
+- Apply to jobs blindly.
+- Modify resumes without preserving factual accuracy.
+
+The tool may:
+
+- Parse public job descriptions.
+- Ingest job alerts from email.
+- Accept manually pasted job descriptions.
+- Accept manually saved URLs.
+- Score jobs.
+- Draft application materials.
+- Generate resume variants for review.
+- Track application status.
+- Prepare follow-up reminders.
+- Help the user manually apply.
+
+---
+
+5. MVP Definition
+
+The first useful version should allow the user to paste job URLs or job descriptions and receive a ranked application queue.
+
+MVP workflow
+
+User adds job URL or pasted job description
+        ↓
+System parses job details
+        ↓
+System scores fit
+        ↓
+System recommends resume variant
+        ↓
+System generates recruiter message / cover letter draft
+        ↓
+System saves job to tracker
+        ↓
+System shows next action
+
+MVP must include
+
+- Manual job import
+- Job description parser
+- Fit scoring engine
+- Resume variant recommender
+- Recruiter message generator
+- SQLite-backed application tracker
+- CLI or Streamlit UI
+- Exportable application packet
+
+MVP nice-to-have
+
+- Gmail job alert ingestion
+- Saved search email parsing
+- Follow-up reminders
+- Dashboard filters
+- PDF/DOCX resume export
+
+---
+
+6. Recommended Technical Stack
+
+Backend
+
+Python 3.11+
+Pydantic
+SQLite
+SQLAlchemy or SQLModel
+Jinja2
+BeautifulSoup / trafilatura for allowed public-page extraction
+python-docx for DOCX generation
+pypdf or docx2pdf where appropriate
+
+UI
+
+Start simple:
+
+Streamlit
+
+Alternative:
+
+FastAPI backend + React frontend
+
+LLM integration
+
+Support pluggable providers:
+
+OpenAI API
+Local LLM fallback
+Anthropic-compatible adapter if desired later
+
+Storage
+
+MVP:
+
+SQLite
+Local filesystem exports
+
+Later:
+
+Postgres
+Google Sheets sync
+Airtable
+Notion
+
+Testing
+
+pytest
+pytest-cov
+ruff
+mypy
+Playwright for dashboard E2E if web UI exists
+
+---
+
+7. Proposed Repository Structure
+
+ai-consulting-opportunity-copilot/
+  README.md
+  pyproject.toml
+  .env.example
+  .gitignore
+
+  app/
+    __init__.py
+
+    config/
+      settings.py
+
+    ingest/
+      __init__.py
+      manual_import.py
+      job_url_parser.py
+      email_alerts.py
+      source_normalizer.py
+
+    parsing/
+      __init__.py
+      job_parser.py
+      compensation_parser.py
+      location_parser.py
+      skill_extractor.py
+
+    scoring/
+      __init__.py
+      fit_score.py
+      scoring_rules.py
+      red_flags.py
+
+    documents/
+      __init__.py
+      resume_variant_selector.py
+      resume_tailor.py
+      cover_letter_generator.py
+      recruiter_message_generator.py
+      application_packet.py
+
+    tracker/
+      __init__.py
+      db.py
+      models.py
+      repository.py
+      status_manager.py
+
+    dashboard/
+      __init__.py
+      streamlit_app.py
+      components.py
+
+    reminders/
+      __init__.py
+      follow_up_rules.py
+      calendar_export.py
+
+    llm/
+      __init__.py
+      provider.py
+      prompts.py
+      structured_outputs.py
+
+    security/
+      __init__.py
+      pii_redaction.py
+      secrets.py
+      audit_log.py
+
+  data/
+    resumes/
+      base_resume.docx
+      variants/
+    job_posts/
+    exports/
+    application_packets/
+
+  templates/
+    recruiter_dm.md
+    cover_letter.md
+    resume_summary_variants.yml
+    follow_up_email.md
+    application_packet.md
+
+  tests/
+    test_job_parser.py
+    test_compensation_parser.py
+    test_location_parser.py
+    test_skill_extractor.py
+    test_fit_score.py
+    test_resume_variant_selector.py
+    test_red_flags.py
+
+---
+
+8. Data Model
+
+JobLead
+
+class JobLead:
+    id: str
+    source: str
+    source_url: str | None
+    role_title: str
+    company: str | None
+    location: str | None
+    remote_status: str | None
+    contract_type: str | None
+    compensation_text: str | None
+    min_hourly_rate: float | None
+    max_hourly_rate: float | None
+    annual_salary_min: float | None
+    annual_salary_max: float | None
+    description_raw: str
+    description_clean: str
+    date_found: date
+    date_posted: date | None
+    status: str
+    fit_score: int | None
+    fit_grade: str | None
+    resume_variant: str | None
+    red_flags: list[str]
+    matched_keywords: list[str]
+    missing_keywords: list[str]
+    notes: str | None
+
+ApplicationStatus
+
+Use controlled values:
+
+new
+reviewed
+apply_now
+drafted
+applied
+follow_up_due
+interviewing
+rejected
+closed
+skip
+
+ResumeVariant
+
+class ResumeVariant:
+    id: str
+    name: str
+    target_roles: list[str]
+    summary: str
+    skill_emphasis: list[str]
+    bullet_priority_rules: list[str]
+    file_path: str
+
+ApplicationPacket
+
+class ApplicationPacket:
+    id: str
+    job_lead_id: str
+    resume_variant: str
+    tailored_summary: str
+    recruiter_message: str
+    cover_letter: str | None
+    application_notes: str
+    created_at: datetime
+    export_path: str | None
+
+---
+
+9. Fit Scoring System
+
+Total score: 100 points.
+
+Weights
+
+Work type fit: 20 points
+Location / remote fit: 20 points
+Compensation fit: 15 points
+QA/SDET automation fit: 15 points
+AI/LLM/RAG/evaluation/governance fit: 20 points
+Fintech/security/API/observability fit: 10 points
+
+Work type scoring
+
+20 = W2 contract, 1099, consulting, contract-to-hire
+15 = long-term contract or staffing-agency placement
+10 = full-time but highly aligned
+5 = unclear
+0 = clearly unrelated permanent role
+
+Location scoring
+
+20 = remote U.S.
+20 = hybrid Charlotte / Fort Mill
+20 = hybrid Greenville / Spartanburg
+18 = hybrid Atlanta / Alpharetta
+15 = onsite in target city
+10 = remote but uncertain U.S. eligibility
+5 = relocation required
+0 = outside target geography with no remote option
+
+Compensation scoring
+
+15 = $70/hr+
+12 = $55–$69/hr
+10 = $40–$54/hr
+8 = annual salary equivalent likely above target
+5 = compensation not listed
+0 = below $40/hr or clearly under target
+
+QA/SDET automation scoring
+
+Look for:
+
+Playwright
+Cypress
+Selenium
+API testing
+Postman
+REST APIs
+test automation
+CI/CD
+GitHub Actions
+Jenkins
+regression testing
+E2E testing
+test strategy
+quality gates
+release readiness
+test evidence
+defect management
+
+Score:
+
+15 = strong direct match
+10 = partial match
+5 = weak adjacent match
+0 = no match
+
+AI/LLM/RAG/evaluation/governance scoring
+
+Look for:
+
+LLM evaluation
+RAG
+retrieval augmented generation
+LangChain
+LangGraph
+LlamaIndex
+Promptfoo
+DeepEval
+RAGAS
+LangSmith
+LLMOps
+MLOps
+agentic AI
+multi-agent workflows
+prompt engineering
+prompt injection
+AI governance
+responsible AI
+model risk
+AI observability
+AI monitoring
+hallucination testing
+grounding
+drift detection
+safety assessment
+
+Score:
+
+20 = direct target match
+15 = strong related AI implementation match
+10 = general GenAI role
+5 = general ML role
+0 = no AI relevance
+
+Fintech/security/API/observability scoring
+
+Look for:
+
+financial services
+banking
+fintech
+regulated environment
+governance
+risk
+compliance
+NIST
+OWASP
+ISO
+SOC 2
+audit evidence
+observability
+Datadog
+Splunk
+Dynatrace
+OpenTelemetry
+API integration
+microservices
+security testing
+
+Score:
+
+10 = strong match
+7 = moderate match
+4 = weak match
+0 = no match
+
+Fit grades
+
+A = 85–100 Apply now
+B = 70–84 Worth outreach
+C = 55–69 Monitor
+D = below 55 Skip
+
+---
+
+10. Resume Variants
+
+Maintain these resume variants.
+
+Variant 1: AI Quality Engineer / LLM Evaluation
+
+Use for:
+
+LLM evaluation
+RAG testing
+AI QA
+GenAI test automation
+AI validation
+AI quality engineer
+AI assurance
+
+Emphasize:
+
+SDET background
+test automation
+API testing
+quality gates
+LLM evaluation
+RAG validation
+hallucination and grounding checks
+regression testing
+CI/CD
+release evidence
+
+Variant 2: Senior SDET / QA Automation
+
+Use for:
+
+SDET
+QA automation engineer
+test automation lead
+quality engineering consultant
+API automation
+Playwright/Cypress roles
+
+Emphasize:
+
+Playwright
+Cypress
+API testing
+backend/frontend testing
+CI/CD
+test framework ownership
+regression suite improvement
+defect prevention
+observability
+
+Variant 3: AI Governance / Risk Controls
+
+Use for:
+
+AI governance consultant
+AI model risk
+AI risk controls
+responsible AI
+AI governance coordinator
+AI control tower
+AI compliance
+
+Emphasize:
+
+regulated fintech experience
+release evidence
+audit readiness
+test governance
+risk mitigation
+documentation
+control validation
+quality process ownership
+
+Variant 4: AI Security / Agentic Testing
+
+Use for:
+
+agentic AI security
+prompt injection assessment
+AI red team
+LLM security
+application security testing
+agent security consultant
+
+Emphasize:
+
+security-minded QA
+API authorization testing
+OWASP awareness
+prompt injection testing
+tool permission boundaries
+MCP / agent controls
+data leakage prevention
+observability
+
+Variant 5: LLMOps / AI Observability
+
+Use for:
+
+LLMOps consultant
+AI observability engineer
+AI monitoring
+production AI reliability
+AI platform quality
+
+Emphasize:
+
+Datadog
+observability pipelines
+monitoring
+latency/cost/error tracking
+quality metrics
+drift/safety monitoring
+CI/CD
+production readiness
+
+---
+
+11. Application Packet Output
+
+For each A or B role, generate an application packet.
+
+Packet contents
+
+1. Job summary
+2. Fit score and explanation
+3. Recommended resume variant
+4. Tailored resume summary
+5. Skills to emphasize
+6. Risk / gap notes
+7. Recruiter message
+8. Short cover letter if useful
+9. Manual application checklist
+10. Follow-up date
+
+Packet filename format
+
+YYYY-MM-DD_company_role_application-packet.md
+
+Example:
+
+2026-08-01_right-skale_ai-quality-governance_application-packet.md
+
+---
+
+12. Prompt Templates
+
+Job Parsing Prompt
+
+You are extracting structured job information from a job posting.
+
+Return strict JSON with the following fields:
+- role_title
+- company
+- location
+- remote_status
+- contract_type
+- compensation_text
+- min_hourly_rate
+- max_hourly_rate
+- annual_salary_min
+- annual_salary_max
+- date_posted
+- required_skills
+- preferred_skills
+- responsibilities
+- industry_signals
+- ai_signals
+- qa_signals
+- security_signals
+- governance_signals
+- red_flags
+- summary
+
+Do not infer facts that are not present. Use null when unknown.
+
+Fit Analysis Prompt
+
+You are scoring a job opportunity for a candidate with this profile:
+
+- Senior SDET / QA automation engineer
+- Fintech testing background
+- API, UI, E2E, regression, and integration testing
+- CI/CD and observability experience
+- Interested in AI quality, LLM evaluation, RAG testing, AI governance, AI security, and agentic AI testing
+- Target compensation: $40/hr or higher
+- Target locations: remote U.S., Greenville/Spartanburg, Charlotte/Fort Mill, Atlanta/Alpharetta
+- Preferred work type: contract, consulting, W2 contract, 1099, contract-to-hire
+
+Score the job using:
+- Work type fit: 20
+- Location fit: 20
+- Compensation fit: 15
+- QA/SDET fit: 15
+- AI/LLM/governance fit: 20
+- Fintech/security/API/observability fit: 10
+
+Return:
+- total_score
+- grade
+- apply_recommendation
+- strongest_matches
+- weak_points
+- resume_variant
+- suggested_positioning
+- recruiter_pitch_angle
+
+Recruiter Message Prompt
+
+Write a concise recruiter message for this role.
+
+Constraints:
+- 120 words or less
+- Direct and professional
+- No exaggerated claims
+- No fabricated experience
+- Emphasize only relevant overlap
+- Mention contract availability if appropriate
+- Include a clear call to discuss fit
+
+Candidate positioning:
+Senior SDET and automation engineer focused on GenAI quality gates, LLM evaluation, API/integration testing, AI governance evidence, and production observability for enterprise AI systems.
+
+Cover Letter Prompt
+
+Write a short cover letter for this job.
+
+Constraints:
+- 250 words or less
+- No generic fluff
+- Emphasize practical delivery experience
+- Tie QA automation to AI reliability, governance, and production readiness
+- Do not fabricate ML research experience
+- Make it appropriate for a contract or consulting role
+
+---
+
+13. Recruiter Message Template
+
+Hi {{ recruiter_name | default("there") }},
+
+I’m interested in the {{ role_title }} role with {{ company }}. My background is in SDET / QA automation, with hands-on experience across API testing, E2E automation, regression strategy, CI/CD, and fintech-quality workflows.
+
+This role stood out because it combines {{ top_match_1 }}, {{ top_match_2 }}, and {{ top_match_3 }}. I’m currently focused on AI quality engineering, LLM/RAG validation, agent workflow testing, governance evidence, and production-readiness controls.
+
+I’d be glad to discuss how my QA automation and enterprise testing background maps to this engagement.
+
+Best,  
+JB
+
+---
+
+14. Follow-Up Rules
+
+Follow-up schedule
+
+Applied today
+        ↓
+No response after 5 business days: draft follow-up
+        ↓
+No response after 10 business days: optional final follow-up
+        ↓
+No response after 15 business days: mark stale
+
+Follow-up message template
+
+Hi {{ recruiter_name | default("there") }},
+
+I wanted to follow up on my application for the {{ role_title }} role with {{ company }}.
+
+I’m especially interested in the overlap between this position and my background in QA automation, API/integration testing, CI/CD, and AI quality/governance workflows.
+
+Please let me know if the role is still active or if there is another related contract where my background may be a better fit.
+
+Best,  
+JB
+
+---
+
+15. Dashboard Requirements
+
+The dashboard should show:
+
+- New leads
+- Apply-now queue
+- Drafted packets
+- Applications submitted
+- Follow-ups due
+- Closed / rejected roles
+- Score distribution
+- Source distribution
+- Role-type distribution
+
+Filters
+
+source
+location
+remote_status
+contract_type
+fit_grade
+compensation
+resume_variant
+status
+date_found
+
+Job card should display
+
+role title
+company
+location
+source
+compensation
+contract type
+fit score
+grade
+resume variant
+top match reasons
+red flags
+next action
+
+---
+
+16. CLI Commands
+
+Implement a CLI before or alongside the dashboard.
+
+python -m app ingest --file job_post.txt
+python -m app ingest --url "https://example.com/job"
+python -m app score --job-id JOB_ID
+python -m app packet --job-id JOB_ID
+python -m app list --status apply_now
+python -m app followups --due
+python -m app export --job-id JOB_ID
+
+---
+
+17. Security Requirements
+
+Secrets
+
+- Use .env for API keys.
+- Never commit .env.
+- Provide .env.example.
+- Validate required environment variables at startup.
+
+PII handling
+
+The app will process resumes and job applications, so protect:
+
+name
+email
+phone
+address
+employment history
+resume files
+recruiter contact details
+application notes
+
+Recommended controls
+
+- Local-first storage by default
+- Optional encryption for local SQLite database
+- PII redaction utility for logs
+- No raw resume data in debug logs
+- No API keys in telemetry
+- No automatic recruiter emails without approval
+- Audit log for generated materials
+
+Audit log events
+
+Track:
+
+job_imported
+job_scored
+packet_generated
+resume_variant_selected
+message_generated
+status_changed
+follow_up_due
+application_marked_submitted
+
+---
+
+18. Testing Strategy
+
+The project should be built with a QA/SDET mindset.
+
+Unit tests
+
+- compensation parsing
+- location parsing
+- remote-status classification
+- contract-type classification
+- skill extraction
+- fit scoring
+- resume variant selection
+- red-flag detection
+
+Integration tests
+
+- manual job import → parsed job
+- parsed job → score
+- score → resume variant
+- job + variant → application packet
+- packet → tracker persistence
+
+E2E tests
+
+For Streamlit or web UI:
+
+- import job description
+- view parsed result
+- generate score
+- create application packet
+- update status
+- view follow-up queue
+
+Regression test fixtures
+
+Create sample job descriptions for:
+
+AI QA Engineer
+LLM Evaluation Consultant
+AI Governance Consultant
+Agentic AI Security Consultant
+Generic ML Engineer
+Senior SDET
+Low-quality spam job
+Underpaid role
+Out-of-location role
+
+---
+
+19. Red Flag Detection
+
+Flag jobs that contain:
+
+- Unrealistic requirements
+- Compensation below $40/hr
+- No company name
+- Suspicious recruiter language
+- Requests for payment
+- Requests for banking information
+- Vague AI buzzword stuffing
+- Requires relocation outside target region
+- Requires deep ML research experience with no QA relevance
+- Requires unsupported visa status
+- Requires onsite work outside target cities
+- Misaligned seniority
+
+Output should include:
+
+red_flags: list[str]
+risk_level: low | medium | high
+recommendation: apply | investigate | skip
+
+---
+
+20. Source Strategy
+
+Phase 1: Manual and email-based ingestion
+
+Use:
+
+- Pasted job descriptions
+- Saved job URLs
+- Gmail job alerts
+- Recruiter emails
+
+Phase 2: Public-source monitoring
+
+Use where allowed:
+
+- Public job pages
+- RSS feeds
+- Company ATS pages
+- Staffing agency feeds
+- Google Alert emails
+
+Phase 3: Connector integrations
+
+Potential integrations:
+
+Gmail
+Google Sheets
+Google Drive
+Google Calendar
+GitHub
+Notion
+Airtable
+
+---
+
+21. Suggested Google Sheet Columns
+
+If Google Sheets export is added, use:
+
+Date Found
+Date Posted
+Company
+Role Title
+Source
+URL
+Location
+Remote Status
+Contract Type
+Compensation
+Fit Score
+Grade
+Resume Variant
+Status
+Date Applied
+Follow-Up Date
+Recruiter Name
+Recruiter Email
+Matched Skills
+Missing Skills
+Red Flags
+Notes
+
+---
+
+22. Implementation Plan
+
+Phase 1: MVP foundation
+
+Build:
+
+- SQLite schema
+- manual job import
+- parser
+- scoring engine
+- tracker
+- packet generator
+- CLI
+
+Acceptance criteria:
+
+- User can import a pasted job description.
+- System extracts core fields.
+- System assigns a fit score.
+- System recommends a resume variant.
+- System generates a recruiter message.
+- System saves the job to SQLite.
+- User can list A-grade jobs.
+
+Phase 2: Dashboard
+
+Build:
+
+- Streamlit dashboard
+- job queue
+- score cards
+- filters
+- packet preview
+- status update controls
+
+Acceptance criteria:
+
+- User can view all jobs.
+- User can filter by grade/status/location.
+- User can open a job detail page.
+- User can generate an application packet from UI.
+- User can mark jobs as applied, skipped, or follow-up due.
+
+Phase 3: Resume/document generation
+
+Build:
+
+- resume variant selector
+- summary tailoring
+- skill emphasis output
+- DOCX export
+- Markdown application packet export
+
+Acceptance criteria:
+
+- User can generate a tailored summary.
+- User can export a packet.
+- User can choose whether to create a DOCX resume draft.
+- No fabricated skills are inserted.
+
+Phase 4: Gmail ingestion
+
+Build:
+
+- Gmail job-alert parser
+- source classification
+- duplicate detection
+- recruiter email extraction
+
+Acceptance criteria:
+
+- System can ingest job-alert emails.
+- System avoids duplicates.
+- System extracts job title, company, URL, and source.
+- System marks jobs from email as new leads.
+
+Phase 5: Follow-up automation
+
+Build:
+
+- follow-up date calculation
+- follow-up draft generation
+- reminder queue
+- calendar export
+
+Acceptance criteria:
+
+- Applied jobs get follow-up dates.
+- Follow-up queue shows due items.
+- System drafts follow-up messages.
+- User approves before sending anything.
+
+---
+
+23. Definition of Done
+
+The project is done for MVP when:
+
+- At least 10 real job descriptions can be imported.
+- Each job receives a deterministic fit score.
+- Scores are explainable.
+- Resume variant recommendation works.
+- Application packet generation works.
+- Data persists between runs.
+- User can update job status.
+- Basic tests pass.
+- No automatic application submission exists.
+- README explains safe usage boundaries.
+
+---
+
+24. README Requirements
+
+The README should include:
+
+- Project purpose
+- What the tool does
+- What the tool does not do
+- Setup instructions
+- Environment variables
+- CLI usage
+- Dashboard usage
+- Data privacy notes
+- Safe automation boundaries
+- Example workflow
+- Testing instructions
+
+---
+
+25. Example User Workflow
+
+1. User finds a job posting for “AI Quality & Governance Engineer.”
+2. User copies the job URL or job description into the app.
+3. App parses the role.
+4. App scores it 91/100.
+5. App marks it as Grade A.
+6. App recommends “AI Quality Engineer / LLM Evaluation” resume variant.
+7. App generates:
+   - recruiter message
+   - tailored resume summary
+   - application notes
+   - manual apply checklist
+8. User reviews everything.
+9. User manually applies.
+10. User marks status as “applied.”
+11. App schedules follow-up in 5 business days.
+
+---
+
+26. Initial Sample Positioning Statement
+
+Use this as the default candidate positioning:
+
+Senior SDET and automation engineer focused on GenAI quality gates, LLM evaluation, API/integration testing, AI governance evidence, and production observability for enterprise AI systems.
+
+Alternate version:
+
+QA automation engineer with fintech experience, specializing in test strategy, API validation, CI/CD quality gates, and emerging AI reliability workflows including RAG testing, agentic workflow validation, and LLM evaluation.
+
+AI security variant:
+
+Security-minded SDET focused on testing AI-enabled applications, agent workflows, API integrations, prompt-injection risk, tool-permission boundaries, and production-readiness controls.
+
+Governance variant:
+
+Quality engineering professional helping regulated teams produce test evidence, release controls, audit-ready documentation, and measurable validation workflows for enterprise AI adoption.
+
+---
+
+27. Builder Bot Instructions
+
+Implement this project incrementally. Do not overbuild the first version.
+
+Start with:
+
+1. SQLite models
+2. Manual job import
+3. Job parser
+4. Fit scoring
+5. Resume variant selector
+6. Recruiter message generator
+7. Application packet export
+8. CLI commands
+9. Unit tests
+
+Only after the MVP works, add:
+
+- Streamlit dashboard
+- Gmail ingestion
+- DOCX generation
+- follow-up reminders
+- Google Sheets export
+
+Maintain strict human approval for every external action.
+
+No auto-apply feature should be implemented.
