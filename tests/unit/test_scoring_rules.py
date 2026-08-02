@@ -1,3 +1,6 @@
+import pytest
+from pydantic import ValidationError
+
 from app.scoring.scoring_rules import load_rules
 
 
@@ -18,3 +21,9 @@ def test_grade_bands_descend_and_cover_zero():
     mins = [b.min for b in rules.grade_bands]
     assert mins == sorted(mins, reverse=True)
     assert mins[-1] == 0
+
+
+def test_scoring_rules_frozen():
+    rules = load_rules()
+    with pytest.raises(ValidationError):
+        rules.rate_floor = 50.0

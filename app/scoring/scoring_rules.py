@@ -2,7 +2,7 @@ from functools import lru_cache
 from pathlib import Path
 
 import yaml
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from app.domain.enums import Grade
 
@@ -10,12 +10,16 @@ DEFAULT_RULES_PATH = Path(__file__).resolve().parents[2] / "config" / "scoring_r
 
 
 class GradeBand(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
     grade: Grade
     min: int
     action: str
 
 
 class ScoringRules(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
     rate_floor: float
     weights: dict[str, int]
     grade_bands: list[GradeBand]
