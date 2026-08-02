@@ -2,7 +2,7 @@ from app.domain.enums import ContractType, Grade, RemoteStatus
 from app.domain.job import Compensation, ParsedJob
 from app.domain.scoring import ComponentScore
 from app.scoring.fit_score import grade_for, score_job
-from app.scoring.scoring_rules import GradeBand, ScoringRules, load_rules
+from app.scoring.scoring_rules import GradeBand, load_rules
 
 
 def make_job(**overrides) -> ParsedJob:
@@ -30,9 +30,13 @@ def test_total_equals_sum_of_components_and_never_exceeds_100():
 
 
 def test_scoring_is_deterministic():
+    """Compare the whole FitResult, not just `.total` -- pydantic models
+    compare structurally, so this also pins that component breakdowns,
+    reasons, and matched_terms are identical run-to-run, not merely that
+    they happen to sum to the same number."""
     rules = load_rules()
     job = make_job(remote_status=RemoteStatus.REMOTE)
-    assert score_job(job, rules).total == score_job(job, rules).total
+    assert score_job(job, rules) == score_job(job, rules)
 
 
 def test_every_component_carries_a_reason():
@@ -46,6 +50,13 @@ def test_remote_us_scores_full_location_points():
     result = score_job(make_job(remote_status=RemoteStatus.REMOTE), rules)
     location = next(c for c in result.components if c.name == "location")
     assert location.awarded == 20
+
+
+def test_remote_reason_does_not_claim_an_unperformed_geography_check():
+    rules = load_rules()
+    result = score_job(make_job(remote_status=RemoteStatus.REMOTE), rules)
+    location = next(c for c in result.components if c.name == "location")
+    assert "u.s." not in location.reason.lower()
 
 
 def test_hybrid_in_target_city_scores_full_location_points():
@@ -185,6 +196,21 @@ def test_compensation_rate_just_below_70_scores_twelve():
     assert comp.awarded == 12
 
 
+def test_compensation_floor_gate_outranks_fixed_tier_ladder():
+    """A configured rate_floor above the fixed 55 tier boundary must still
+    reject a below-floor rate. Before the fix, `rate >= 55` was checked
+    before `rate >= floor`, so a floor raised above 55 was unreachable: a
+    $56/hr rate scored 12 points with no below-floor warning at all."""
+    rules = load_rules()
+    high_floor_rules = rules.model_copy(update={"rate_floor": 65.0})
+    job = make_job(compensation=Compensation(min_hourly=56.0))
+    comp = next(
+        c for c in score_job(job, high_floor_rules).components if c.name == "compensation"
+    )
+    assert comp.awarded == 0
+    assert "below the $65 floor" in comp.reason
+
+
 def test_qa_sdet_keyword_thresholds_at_exact_counts():
     rules = load_rules()
 
@@ -226,18 +252,51 @@ def test_fintech_security_keyword_thresholds_at_exact_counts():
     assert fs(three).awarded == 10
 
 
+# --- ai_llm: every one of the six tiers must be independently reachable ---
+
+
 def test_ai_llm_direct_match_scores_twenty():
     rules = load_rules()
     job = make_job(matched_skills={"ai_llm": ["llm evaluation"]})
     ai = next(c for c in score_job(job, rules).components if c.name == "ai_llm")
     assert ai.awarded == 20
+    assert ai.reason == "direct target match"
 
 
-def test_ai_llm_two_related_terms_without_direct_match_scores_fifteen():
+def test_ai_llm_two_specialised_terms_without_direct_match_scores_fifteen():
     rules = load_rules()
     job = make_job(matched_skills={"ai_llm": ["langchain", "langgraph"]})
     ai = next(c for c in score_job(job, rules).components if c.name == "ai_llm")
     assert ai.awarded == 15
+    assert ai.reason == "strong related AI implementation match"
+
+
+def test_ai_llm_one_specialised_term_scores_ten_as_ai_adjacent():
+    """A single specialized (non-general, non-direct) term such as
+    'drift detection' used to fall into the `len(matched) == 1` catch-all
+    and get mislabeled 'general GenAI role' even though it has nothing to
+    do with GenAI. It must now land in its own, correctly-labeled tier."""
+    rules = load_rules()
+    job = make_job(matched_skills={"ai_llm": ["drift detection"]})
+    ai = next(c for c in score_job(job, rules).components if c.name == "ai_llm")
+    assert ai.awarded == 10
+    assert ai.reason == "AI-adjacent match"
+
+
+def test_ai_llm_general_genai_term_scores_ten():
+    rules = load_rules()
+    job = make_job(matched_skills={"ai_llm": ["genai"]})
+    ai = next(c for c in score_job(job, rules).components if c.name == "ai_llm")
+    assert ai.awarded == 10
+    assert ai.reason == "general GenAI role"
+
+
+def test_ai_llm_general_ml_term_scores_five():
+    rules = load_rules()
+    job = make_job(matched_skills={"ai_llm": ["machine learning"]})
+    ai = next(c for c in score_job(job, rules).components if c.name == "ai_llm")
+    assert ai.awarded == 5
+    assert ai.reason == "general ML role"
 
 
 def test_ai_llm_no_match_scores_zero():
@@ -245,6 +304,34 @@ def test_ai_llm_no_match_scores_zero():
     job = make_job(matched_skills={"ai_llm": []})
     ai = next(c for c in score_job(job, rules).components if c.name == "ai_llm")
     assert ai.awarded == 0
+    assert ai.reason == "no AI relevance"
+
+
+def test_ai_llm_two_general_ml_terms_do_not_buy_the_specialised_tier():
+    """Two generic ML buzzwords together must not score as a 'strong
+    related AI implementation match' -- that tier is for specialized,
+    hands-on AI/LLM terms, not general ML vocabulary repeated twice."""
+    rules = load_rules()
+    job = make_job(matched_skills={"ai_llm": ["machine learning", "deep learning"]})
+    ai = next(c for c in score_job(job, rules).components if c.name == "ai_llm")
+    assert ai.awarded == 5
+    assert ai.reason == "general ML role"
+
+
+def test_ai_llm_general_terms_are_extractable_from_keywords_config():
+    """Regression guard for the root cause: extract_skills only ever
+    produces terms present in rules.keywords[category], so the
+    ai_general_genai / ai_general_ml classification lists are dead unless
+    their terms also appear in keywords.ai_llm."""
+    rules = load_rules()
+    ai_llm_keywords = set(rules.keywords["ai_llm"])
+    for term in rules.ai_general_genai:
+        assert term in ai_llm_keywords, f"{term!r} can never be extracted"
+    for term in rules.ai_general_ml:
+        assert term in ai_llm_keywords, f"{term!r} can never be extracted"
+
+
+# --- location: reasons must describe what is actually missing ---
 
 
 def test_onsite_in_target_city_scores_fifteen():
@@ -259,6 +346,39 @@ def test_unstated_location_scores_ten():
     job = make_job(remote_status=RemoteStatus.UNKNOWN, location=None)
     location = next(c for c in score_job(job, rules).components if c.name == "location")
     assert location.awarded == 10
+    assert "location not stated" in location.reason.lower()
+
+
+def test_unstated_remote_arrangement_with_known_location_does_not_claim_location_missing():
+    """The location *is* stated (Charlotte, a target city); only the
+    remote/hybrid/onsite arrangement is unknown. The reason must say that,
+    not the affirmatively false 'location not stated'."""
+    rules = load_rules()
+    job = make_job(remote_status=RemoteStatus.UNKNOWN, location="Charlotte, NC")
+    location = next(c for c in score_job(job, rules).components if c.name == "location")
+    assert location.awarded == 10
+    assert "location not stated" not in location.reason.lower()
+    assert "charlotte" in location.reason.lower()
+
+
+def test_onsite_with_no_location_does_not_claim_outside_target_geography():
+    """The geography was never given, so the job can't be known to be
+    'outside' the target area -- that claim requires knowing where it is."""
+    rules = load_rules()
+    job = make_job(remote_status=RemoteStatus.ONSITE, location=None)
+    location = next(c for c in score_job(job, rules).components if c.name == "location")
+    assert location.awarded == 0
+    assert "outside target geography" not in location.reason.lower()
+    assert "no location stated" in location.reason.lower()
+
+
+def test_hybrid_with_no_location_does_not_claim_outside_target_geography():
+    rules = load_rules()
+    job = make_job(remote_status=RemoteStatus.HYBRID, location=None)
+    location = next(c for c in score_job(job, rules).components if c.name == "location")
+    assert location.awarded == 0
+    assert "outside target geography" not in location.reason.lower()
+    assert "no location stated" in location.reason.lower()
 
 
 def test_onsite_outside_target_geography_scores_zero():
@@ -266,6 +386,7 @@ def test_onsite_outside_target_geography_scores_zero():
     job = make_job(remote_status=RemoteStatus.ONSITE, location="Boise, ID")
     location = next(c for c in score_job(job, rules).components if c.name == "location")
     assert location.awarded == 0
+    assert "outside target geography" in location.reason.lower()
 
 
 def test_unclear_work_type_scores_five():
@@ -309,6 +430,29 @@ def test_no_component_exceeds_its_possible_across_a_maximal_job():
         assert component.awarded <= component.possible
 
 
-def test_scoring_rules_is_frozen_scoringrules_type() -> None:
+# --- component ceilings must come from configured weights, not literals ---
+
+
+def test_component_possible_equals_configured_weight():
     rules = load_rules()
-    assert isinstance(rules, ScoringRules)
+    result = score_job(make_job(), rules)
+    for component in result.components:
+        assert component.possible == rules.weights[component.name]
+
+
+def test_changing_configured_weight_changes_the_reported_ceiling():
+    """Editing scoring_rules.yml's weights block must actually change
+    scoring output. Before the fix, every scorer hardcoded its `possible`
+    literal, so this weights override had zero effect on the result."""
+    rules = load_rules()
+    reweighted = rules.model_copy(
+        update={"weights": {**rules.weights, "work_type": 30, "location": 10}}
+    )
+    job = make_job(contract_type=ContractType.W2_CONTRACT)
+    result = score_job(job, reweighted)
+    work_type = next(c for c in result.components if c.name == "work_type")
+    location = next(c for c in result.components if c.name == "location")
+    assert work_type.possible == 30
+    assert location.possible == 10
+    assert work_type.awarded <= work_type.possible
+    assert location.awarded <= location.possible
