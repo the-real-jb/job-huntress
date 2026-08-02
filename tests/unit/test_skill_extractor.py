@@ -82,7 +82,59 @@ def test_does_not_match_short_term_as_substring_of_longer_word():
     assert "iso" not in found["fintech_security"]
 
 
-def test_does_not_match_plural_form_of_term():
+def test_matches_plural_form_of_high_value_ai_terms():
     rules = load_rules()
-    found = extract_skills("This role involves risky, high-risks scenarios.", rules)
+
+    found = extract_skills("We must manage financial risks carefully.", rules)
+    assert "risk" in found["fintech_security"]
+
+    found = extract_skills("The model reduces hallucinations significantly.", rules)
+    assert "hallucination" in found["ai_llm"]
+
+    found = extract_skills("Our team focuses on model risks and governance.", rules)
+    assert "model risk" in found["ai_llm"]
+
+    found = extract_skills("Defending against prompt injections is critical.", rules)
+    assert "prompt injection" in found["ai_llm"]
+
+
+def test_plural_match_is_reported_as_canonical_singular_term():
+    rules = load_rules()
+    found = extract_skills("We must manage financial risks carefully.", rules)
+    # The surface form in the text is "risks"; the reported term is always
+    # the config spelling, "risk" — never the inflected form found.
+    assert "risks" not in found["fintech_security"]
+    assert "risk" in found["fintech_security"]
+
+
+def test_does_not_match_adjectival_form_ending_in_y():
+    rules = load_rules()
+    found = extract_skills("This role involves risky scenarios.", rules)
     assert "risk" not in found["fintech_security"]
+
+
+def test_term_already_ending_in_s_is_unaffected_by_plural_suffix():
+    rules = load_rules()
+    found = extract_skills("We enforce quality gates on every release.", rules)
+    assert "quality gates" in found["qa_sdet"]
+    # No accidental double-"s" matching for a term that already ends in "s".
+    found_no_match = extract_skills("We enforce quality gatess on every release.", rules)
+    assert "quality gates" not in found_no_match["qa_sdet"]
+
+
+def test_soc_2_still_matches_and_still_rejects_soc_20_after_plural_fix():
+    rules = load_rules()
+    found = extract_skills("Our SOC 2 environment is audited annually.", rules)
+    assert "soc 2" in found["fintech_security"]
+
+    found_no_match = extract_skills("Our SOC 20 environment is audited annually.", rules)
+    assert "soc 2" not in found_no_match["fintech_security"]
+
+
+def test_rag_and_iso_substring_guarantee_holds_after_plural_fix():
+    rules = load_rules()
+    found = extract_skills("We use a storage system with no relevant tooling.", rules)
+    assert "rag" not in found["ai_llm"]
+
+    found = extract_skills("Data isolation and isotope research only.", rules)
+    assert "iso" not in found["fintech_security"]

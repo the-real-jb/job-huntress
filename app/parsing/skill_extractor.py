@@ -10,10 +10,23 @@ character ("/") inside it, "soc 2" ends in a digit, and "multi-agent" /
 "end-to-end testing" contain hyphens. `\\w`-based lookarounds treat every
 one of these correctly because they only constrain what sits *outside* the
 literal match — the punctuation inside the term is matched literally,
-regardless of the lookaround. The lookarounds exist specifically so that a
-short term like "rag" does not fire on the "rag" inside "storage", and so
-that "risk" does not fire on "risks" or "risky" (the trailing `(?!\\w)`
-rejects a trailing word character, including a trailing "s").
+regardless of the lookaround. The lookarounds exist so that a short term
+like "rag" does not fire on the "rag" inside "storage", or "iso" on the
+"iso" inside "isotope" — i.e. to block substring false positives, not to
+enforce exact singular/plural agreement.
+
+Real postings pluralize freely ("risks", "hallucinations", "prompt
+injections"), and several of the affected terms (`hallucination`,
+`model risk`, `prompt injection`) are among the strongest possible AI-role
+signals. To avoid silently missing them, each pattern optionally accepts a
+trailing "s" — but only when the term's final character is an ASCII letter
+and the term does not already end in "s". Terms ending in a digit or other
+punctuation (e.g. "soc 2") get no such suffix, so the existing boundary
+behavior there (matching "SOC 2" but not "SOC 20") is unchanged. A matched
+plural is still reported under its canonical config spelling (e.g. "risk",
+never "risks"), so scoring and the "matched terms" display always key off
+the config term, and a posting containing both "risk" and "risks" still
+counts as exactly one distinct match, not two.
 """
 
 import re
@@ -24,7 +37,10 @@ from app.scoring.scoring_rules import ScoringRules
 
 @lru_cache(maxsize=512)
 def _term_pattern(term: str) -> re.Pattern[str]:
-    return re.compile(rf"(?<!\w){re.escape(term)}(?!\w)", re.IGNORECASE)
+    last_char = term[-1]
+    allow_plural = last_char.isascii() and last_char.isalpha() and not term.endswith("s")
+    suffix = "s?" if allow_plural else ""
+    return re.compile(rf"(?<!\w){re.escape(term)}{suffix}(?!\w)", re.IGNORECASE)
 
 
 def extract_skills(text: str, rules: ScoringRules) -> dict[str, list[str]]:
