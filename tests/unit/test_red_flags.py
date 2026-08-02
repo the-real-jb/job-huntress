@@ -139,3 +139,70 @@ def test_empty_posting_does_not_raise():
     assert result.red_flags == []
     assert result.risk_level is RiskLevel.LOW
     assert result.recommendation is Recommendation.APPLY
+
+
+# --- Peer-to-peer payment apps must be direction-aware (code review finding) ---
+
+
+def test_paypal_reimbursement_to_candidate_is_not_flagged():
+    """PayPal is just as commonly a company-to-candidate rail (expense
+    reimbursement) as an applicant-to-scammer one. A bare app name next to
+    a dollar figure must not be mistaken for a payment request, the same
+    way 'we pay $200 per day' must not be."""
+    job = make("We use PayPal to reimburse travel expenses up to $50.")
+    result = detect_red_flags(job, NEUTRAL_FIT, load_rules())
+    assert result.red_flags == []
+    assert result.risk_level is RiskLevel.LOW
+
+
+def test_venmo_stipend_to_candidate_is_not_flagged():
+    """Same reasoning as the PayPal reimbursement case, for a gig-payroll
+    stipend paid via Venmo."""
+    job = make("We will Venmo you $50 for your first week travel stipend.")
+    result = detect_red_flags(job, NEUTRAL_FIT, load_rules())
+    assert result.red_flags == []
+    assert result.risk_level is RiskLevel.LOW
+
+
+def test_applicant_directed_paypal_request_is_still_high_risk():
+    """An explicit ask directed at the applicant -- 'send $X via PayPal' --
+    must still be caught; only the undirected, bare co-occurrence of app
+    name and dollar figure was the false-positive risk."""
+    job = make("Send $200 via PayPal to reserve your training slot.")
+    result = detect_red_flags(job, NEUTRAL_FIT, load_rules())
+    assert result.risk_level is RiskLevel.HIGH
+    assert result.recommendation is Recommendation.SKIP
+
+
+def test_venmo_us_directed_request_is_high_risk():
+    """The other directed form: the app name used as an imperative verb
+    aimed at the reader ('Venmo us $X')."""
+    job = make("Venmo us $50 today to hold your spot in the training cohort.")
+    result = detect_red_flags(job, NEUTRAL_FIT, load_rules())
+    assert result.risk_level is RiskLevel.HIGH
+
+
+def test_bare_transfer_verb_with_dollar_amount_is_high_risk():
+    """'transfer' is a plausible evasion of the 'send'/'wire' verb list and
+    is distinct from the 'wire transfer' phrase _BANKING_PATTERN already
+    catches -- it must be caught as a bare payment-request verb too."""
+    job = make("Please transfer $200 to this account to begin.")
+    result = detect_red_flags(job, NEUTRAL_FIT, load_rules())
+    assert result.risk_level is RiskLevel.HIGH
+
+
+# --- Recommendation derivation for a weak grade at LOW risk ---
+
+
+def test_low_risk_but_poor_grade_is_investigate_not_apply():
+    """The recommendation derivation is `HIGH -> SKIP; MEDIUM or a C/D grade
+    -> INVESTIGATE; else APPLY` -- this exercises the branch where risk is
+    LOW (no flags at all) but the fit grade alone still forces INVESTIGATE.
+    Every other test in this module uses NEUTRAL_FIT (Grade.B), so this
+    branch was previously untested."""
+    job = make("W2 contract for a Senior SDET. Remote US. $70/hr. Playwright and API testing.")
+    poor_fit = FitResult(total=30, grade=Grade.D, components=[])
+    result = detect_red_flags(job, poor_fit, load_rules())
+    assert result.red_flags == []
+    assert result.risk_level is RiskLevel.LOW
+    assert result.recommendation is Recommendation.INVESTIGATE

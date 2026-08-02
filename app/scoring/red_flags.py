@@ -35,11 +35,21 @@ phrasing:
 
 The high-risk payment patterns are written so ordinary compensation
 language cannot trigger them: "we pay $200 per day" contains neither a
-fee noun nor a payment-request verb ("send", "wire", "venmo", ...), so it
-never reads as "send $200". Likewise, banking-detail patterns require an
-explicit ask (account/routing numbers, SSN, card details) or an urgent,
-same-day demand for direct deposit -- not the ordinary "we offer direct
-deposit" payroll-benefits phrasing every legitimate posting can contain.
+fee noun nor a payment-request verb ("send", "wire", "transfer", ...), so
+it never reads as "send $200". Likewise, banking-detail patterns require
+an explicit ask (account/routing numbers, SSN, card details) or an
+urgent, same-day demand for direct deposit -- not the ordinary "we offer
+direct deposit" payroll-benefits phrasing every legitimate posting can
+contain.
+
+Peer-to-peer payment apps (PayPal, Venmo, Zelle, cash apps, e-transfer)
+get the same directional treatment as "pay" and "deposit": these rails
+are just as commonly used *company-to-candidate* (reimbursements, gig
+payroll, stipends -- "We will Venmo you $50 for your travel stipend") as
+applicant-to-scammer, so the mere co-occurrence of an app name and a
+dollar figure is not evidence of anything. Only an app name combined with
+an explicit ask directed at the applicant ("Venmo us $50", "send $200 via
+PayPal") is flagged; see `_PAYMENT_APP_DIRECTED_PATTERN`.
 """
 
 import re
@@ -63,10 +73,29 @@ _FEE_PATTERN = re.compile(
 # amount. "deposit" is deliberately excluded here (unlike in _FEE_PATTERN's
 # "security deposit") because "we will deposit $500 into your account" is
 # ordinary, legitimate payroll phrasing with the money flowing the other
-# direction; only bare "pay"/"send"/etc. plus "$" is treated as a request
-# *from* the applicant.
+# direction; only bare "pay"/"send"/"transfer"/etc. plus "$" is treated as
+# a request *from* the applicant. Peer-to-peer app names (PayPal, Venmo,
+# Zelle, cash apps) are deliberately NOT in this list -- see
+# `_PAYMENT_APP_DIRECTED_PATTERN` below for why they need a stricter check.
 _PAYMENT_VERB_PATTERN = re.compile(
-    r"\b(?:send|wire|mail|e-?transfer|venmo|zelle|paypal|cash\s?app)\b[^.\n]{0,40}\$\s?\d",
+    r"\b(?:send|wire|mail|transfer)\b[^.\n]{0,40}\$\s?\d",
+    re.IGNORECASE,
+)
+
+# Peer-to-peer payment apps are just as common as a company-to-candidate
+# rail (reimbursements, stipends, gig payroll -- "We will Venmo you $50
+# for your travel stipend") as an applicant-to-scammer one, so a bare app
+# name next to a dollar figure is not evidence of anything: that failure
+# mode is exactly "we pay $200 per day" misread as "send $200", just via a
+# different token. Only an app name paired with an explicit ask directed
+# *at* the applicant is flagged: "<app> us/me ..." (the app used as an
+# imperative verb aimed at the reader), or a payment verb followed by
+# "via/through/using <app>" (the verb already establishes who is supposed
+# to be paying whom).
+_PAYMENT_APP_DIRECTED_PATTERN = re.compile(
+    r"\b(?:venmo|zelle|paypal|cash\s?app|e-?transfer)\b\s+(?:us|me)\b"
+    r"|\b(?:send|pay|wire|mail|transfer)\b[^.\n]{0,40}\b(?:via|through|using)\s+"
+    r"(?:venmo|zelle|paypal|cash\s?app|e-?transfer)\b",
     re.IGNORECASE,
 )
 
@@ -89,6 +118,7 @@ _BANKING_PATTERN = re.compile(
 _HIGH_RISK_PATTERNS: list[tuple[re.Pattern[str], str]] = [
     (_FEE_PATTERN, "Requests payment from the applicant"),
     (_PAYMENT_VERB_PATTERN, "Requests payment from the applicant"),
+    (_PAYMENT_APP_DIRECTED_PATTERN, "Requests payment from the applicant"),
     (_UNTRACEABLE_PAYMENT_PATTERN, "Requests payment via an untraceable method"),
     (_BANKING_PATTERN, "Requests banking or other sensitive personal information"),
 ]
