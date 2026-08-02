@@ -43,3 +43,18 @@ def test_captures_matched_text_for_audit():
     comp = parse_compensation("The rate is $65/hr depending on experience.")
     assert comp.text is not None
     assert "65" in comp.text
+
+
+def test_ignores_bonus_figure_and_finds_real_salary():
+    comp = parse_compensation(
+        "Sign-on bonus: $15,000. Salary: $120,000 - $150,000 annually."
+    )
+    assert comp.annual_min == 120000.0
+    assert comp.annual_max == 150000.0
+
+
+def test_ignores_large_non_salary_dollar_amount():
+    comp = parse_compensation("$50,000,000 in funding")
+    assert comp.annual_min is None
+    assert comp.annual_max is None
+    assert comp.text is None
