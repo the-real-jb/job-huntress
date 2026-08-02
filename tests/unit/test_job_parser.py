@@ -36,24 +36,39 @@ def test_role_title_defaults_to_first_nonempty_line():
 
 
 def test_company_is_never_extracted_and_always_noted():
-    """`parse_job` never attempts company extraction -- there is no reliable
+    """`parse_job` never attempts company extraction. There is no reliable
 
     rules-based signal for it, and guessing would produce worse data than a
     null. A note must always be present so downstream consumers (e.g. a
     later red-flag check) can distinguish "never attempted" from "attempted
-    and failed", and must not raise a false red flag on every single job.
+    and failed" -- structurally, via `attempted=False`, not by reading the
+    free-text `reason`.
     """
     job = parse_job(RawSource(source="manual", raw_text=POSTING), load_rules())
     assert job.company is None
     company_notes = [note for note in job.extraction_notes if note.field == "company"]
     assert len(company_notes) == 1
-    reason = company_notes[0].reason.lower()
-    # The reason must read as "never attempted", not "attempted and failed".
-    assert "not attempt" in reason or "never attempt" in reason
+    assert company_notes[0].attempted is False
+
+
+def test_attempted_defaults_to_true_for_fields_that_were_looked_for():
+    """`location`, `compensation`, and `role_title` reflect a genuine lookup
+
+    that came up empty, so their notes must carry `attempted=True` (the
+    `ExtractionNote` default) -- structurally distinct from `company`'s
+    `attempted=False`.
+    """
+    job = parse_job(RawSource(source="manual", raw_text=""), load_rules())
+    looked_for = {"location", "compensation", "role_title"}
+    for note in job.extraction_notes:
+        if note.field in looked_for:
+            assert note.attempted is True
+        elif note.field == "company":
+            assert note.attempted is False
 
 
 def test_company_note_present_even_when_everything_else_is_found():
-    """The company note fires unconditionally -- it is not gated on any
+    """The company note fires unconditionally. It is not gated on any
 
     other field being missing, since it reflects a design decision (never
     extract company), not an extraction failure.
@@ -63,11 +78,11 @@ def test_company_note_present_even_when_everything_else_is_found():
 
 
 def test_description_raw_preserved_byte_for_byte():
-    """`description_raw` must be untouched -- downstream re-parses from it --
+    """`description_raw` must be untouched, since downstream re-parses from
 
-    while `description_clean` is the normalized form. Confirmed with input
-    that has runs of internal whitespace and multiple blank lines, which
-    `_clean` collapses.
+    it, while `description_clean` is the normalized form. Confirmed with
+    input that has runs of internal whitespace and multiple blank lines,
+    which `_clean` collapses.
     """
     messy = "Title\t\t Here\n\n\n\nBody   text  with    spaces.\n\n\n"
     job = parse_job(RawSource(source="manual", raw_text=messy), load_rules())
@@ -107,11 +122,13 @@ class TestHostileInput:
 class TestRoleTitleFirstLineHeuristic:
     """`_first_line` is a best-effort heuristic, not a semantic guarantee.
 
-    It takes the first non-blank line verbatim as `role_title`. These tests
-    pin its documented, honest behavior -- including the cases where it is
-    known to produce a wrong-looking result (a company banner or an "Apply
-    now" CTA line ahead of the real title) -- rather than silently guessing
-    at a fix that itself has no reliable signal to work from.
+    It skips a small, bounded set of known call-to-action/navigation lines
+    (e.g. "Apply Now") and otherwise takes the first non-blank line
+    verbatim as `role_title`. These tests pin its documented, honest
+    behavior, including the one case it deliberately does not try to fix:
+    a leading company banner line, which -- unlike a CTA phrase -- is drawn
+    from an unbounded vocabulary with no reliable rules-based signal to
+    detect.
     """
 
     def test_skips_leading_blank_lines_and_whitespace(self):
@@ -123,17 +140,51 @@ class TestRoleTitleFirstLineHeuristic:
         """A posting scraped with a company banner ahead of the title
 
         produces a role_title that is actually the company name. This is a
-        known, accepted limitation -- there is no reliable rules-based way
-        to distinguish a banner line from a real one-line title, and this
-        module deliberately does not guess (mirroring the `company` field's
-        design). The LLM enhancement layer is the intended place to correct
-        this, not the rules engine.
+        known, accepted limitation: there is no reliable rules-based way to
+        distinguish a banner line from a real one-line title, since company
+        names are an unbounded vocabulary, and this module deliberately
+        does not guess (mirroring the `company` field's design). The LLM
+        enhancement layer is the intended place to correct this, not the
+        rules engine.
         """
         text = "Acme Analytics\nSenior QA Engineer\nHybrid role in Charlotte.\n"
         job = parse_job(RawSource(source="manual", raw_text=text), load_rules())
         assert job.role_title == "Acme Analytics"
 
-    def test_takes_a_leading_apply_now_line_literally(self):
+    def test_skips_a_leading_apply_now_line_and_uses_the_next_line(self):
+        """Unlike a company banner, "Apply Now" is a small, bounded,
+
+        enumerable phrase (like the work-arrangement denylist in
+        `location_parser`), so it is skipped rather than taken literally.
+        """
         text = "Apply Now\nSenior QA Engineer\n"
         job = parse_job(RawSource(source="manual", raw_text=text), load_rules())
+        assert job.role_title == "Senior QA Engineer"
+
+    def test_cta_match_is_case_insensitive_and_whitespace_tolerant(self):
+        text = "  APPLY NOW  \nQA Engineer\n"
+        job = parse_job(RawSource(source="manual", raw_text=text), load_rules())
+        assert job.role_title == "QA Engineer"
+
+    def test_a_real_title_beginning_with_apply_survives_intact(self):
+        """The CTA filter matches the entire stripped line, not a substring
+
+        or prefix, so a genuine title that happens to start with the word
+        "Apply" is not discarded.
+        """
+        text = "Apply Platform Engineer\nBuild internal tooling.\n"
+        job = parse_job(RawSource(source="manual", raw_text=text), load_rules())
+        assert job.role_title == "Apply Platform Engineer"
+
+    def test_falls_back_to_first_line_when_every_line_is_a_cta_phrase(self):
+        """If every non-blank line matches the CTA denylist, `_first_line`
+
+        falls back to the first non-blank line rather than reporting no
+        title at all -- only genuinely empty/whitespace-only input returns
+        None (and gets the `role_title` note).
+        """
+        text = "Apply Now\nShare this job\n"
+        job = parse_job(RawSource(source="manual", raw_text=text), load_rules())
         assert job.role_title == "Apply Now"
+        noted = {note.field for note in job.extraction_notes}
+        assert "role_title" not in noted

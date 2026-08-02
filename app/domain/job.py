@@ -8,6 +8,13 @@ from app.domain.enums import ContractType, RemoteStatus
 class ExtractionNote(BaseModel):
     field: str
     reason: str
+    # True (the default) means the rules engine looked for this field and
+    # could not find it. False means the field was never attempted at all
+    # (e.g. `company`, which has no reliable rules-based signal) -- a
+    # structural distinction downstream consumers can rely on instead of
+    # pattern-matching `reason` prose, which is free text and may be
+    # reworded at any time.
+    attempted: bool = True
 
 
 class RawSource(BaseModel):
