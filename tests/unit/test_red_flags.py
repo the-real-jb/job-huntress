@@ -1,3 +1,5 @@
+import pytest
+
 from app.domain.enums import Grade, Recommendation, RiskLevel
 from app.domain.job import Compensation, ParsedJob, RawSource
 from app.domain.scoring import FitResult
@@ -141,43 +143,90 @@ def test_empty_posting_does_not_raise():
     assert result.recommendation is Recommendation.APPLY
 
 
-# --- Peer-to-peer payment apps must be direction-aware (code review finding) ---
+# --- Peer-to-peer payment apps must be direction-aware, per sentence ---
+#
+# This pattern has regressed twice: enumerating "directed" request verbs
+# first missed bare-imperative scam phrasing ("Venmo $100 to this
+# account"), then adding "pay" to that list caught ordinary gig-payroll
+# prose ("we pay contractors via PayPal"). The fix inverts the check onto
+# who *receives* the money (see `_requests_payment_via_app`), and every
+# sentence below -- both directions -- is pinned so neither failure mode
+# can silently come back.
+
+PAYMENT_APP_CASES = [
+    pytest.param(
+        "We use PayPal to reimburse travel expenses up to $50.",
+        RiskLevel.LOW,
+        id="paypal-reimburse",
+    ),
+    pytest.param(
+        "We will Venmo you $50 for your first week travel stipend.",
+        RiskLevel.LOW,
+        id="venmo-you-stipend",
+    ),
+    pytest.param(
+        "We pay contractors via PayPal every two weeks.",
+        RiskLevel.LOW,
+        id="we-pay-via-paypal",
+    ),
+    pytest.param(
+        "We pay via PayPal weekly, $800/week.",
+        RiskLevel.LOW,
+        id="we-pay-via-paypal-with-amount",
+    ),
+    pytest.param(
+        "Contractors are paid via Zelle, $75/hr.",
+        RiskLevel.LOW,
+        id="paid-via-zelle",
+    ),
+    pytest.param(
+        "Send $200 via PayPal to reserve your training slot.",
+        RiskLevel.HIGH,
+        id="send-dollar-via-paypal",
+    ),
+    pytest.param(
+        "PayPal us the $150 onboarding fee.",
+        RiskLevel.HIGH,
+        id="paypal-us-fee",
+    ),
+    pytest.param(
+        "You must Venmo $100 before we schedule.",
+        RiskLevel.HIGH,
+        id="must-venmo-bare-imperative",
+    ),
+    pytest.param(
+        "Venmo $100 to the address below to secure your slot.",
+        RiskLevel.HIGH,
+        id="venmo-dollar-bare",
+    ),
+    pytest.param(
+        "Zelle $50 to this account to confirm your seat in training.",
+        RiskLevel.HIGH,
+        id="zelle-dollar-bare",
+    ),
+    pytest.param(
+        "You will need to Venmo the recruiter $80 for the background check.",
+        RiskLevel.HIGH,
+        id="venmo-recruiter-bare",
+    ),
+]
 
 
-def test_paypal_reimbursement_to_candidate_is_not_flagged():
-    """PayPal is just as commonly a company-to-candidate rail (expense
-    reimbursement) as an applicant-to-scammer one. A bare app name next to
-    a dollar figure must not be mistaken for a payment request, the same
-    way 'we pay $200 per day' must not be."""
-    job = make("We use PayPal to reimburse travel expenses up to $50.")
-    result = detect_red_flags(job, NEUTRAL_FIT, load_rules())
-    assert result.red_flags == []
-    assert result.risk_level is RiskLevel.LOW
+@pytest.mark.parametrize("text, expected_risk", PAYMENT_APP_CASES)
+def test_payment_app_direction_awareness(text, expected_risk):
+    result = detect_red_flags(make(text), NEUTRAL_FIT, load_rules())
+    assert result.risk_level is expected_risk
 
 
-def test_venmo_stipend_to_candidate_is_not_flagged():
-    """Same reasoning as the PayPal reimbursement case, for a gig-payroll
-    stipend paid via Venmo."""
-    job = make("We will Venmo you $50 for your first week travel stipend.")
-    result = detect_red_flags(job, NEUTRAL_FIT, load_rules())
-    assert result.red_flags == []
-    assert result.risk_level is RiskLevel.LOW
-
-
-def test_applicant_directed_paypal_request_is_still_high_risk():
-    """An explicit ask directed at the applicant -- 'send $X via PayPal' --
-    must still be caught; only the undirected, bare co-occurrence of app
-    name and dollar figure was the false-positive risk."""
-    job = make("Send $200 via PayPal to reserve your training slot.")
-    result = detect_red_flags(job, NEUTRAL_FIT, load_rules())
-    assert result.risk_level is RiskLevel.HIGH
-    assert result.recommendation is Recommendation.SKIP
-
-
-def test_venmo_us_directed_request_is_high_risk():
-    """The other directed form: the app name used as an imperative verb
-    aimed at the reader ('Venmo us $X')."""
-    job = make("Venmo us $50 today to hold your spot in the training cohort.")
+def test_recipient_marker_does_not_leak_across_sentences():
+    """A benign 'we use PayPal to reimburse' sentence elsewhere in the same
+    posting must not suppress an actual payment request made in a
+    different sentence -- the recipient-marker check is sentence-scoped,
+    not document-scoped."""
+    job = make(
+        "We use PayPal to reimburse travel expenses. "
+        "Send $200 via PayPal to reserve your training slot."
+    )
     result = detect_red_flags(job, NEUTRAL_FIT, load_rules())
     assert result.risk_level is RiskLevel.HIGH
 

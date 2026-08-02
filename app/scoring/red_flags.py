@@ -47,9 +47,36 @@ get the same directional treatment as "pay" and "deposit": these rails
 are just as commonly used *company-to-candidate* (reimbursements, gig
 payroll, stipends -- "We will Venmo you $50 for your travel stipend") as
 applicant-to-scammer, so the mere co-occurrence of an app name and a
-dollar figure is not evidence of anything. Only an app name combined with
-an explicit ask directed at the applicant ("Venmo us $50", "send $200 via
-PayPal") is flagged; see `_PAYMENT_APP_DIRECTED_PATTERN`.
+dollar figure is not, by itself, evidence of anything.
+
+Two earlier attempts at this got it wrong in opposite directions.
+Enumerating "directed" request verbs (`<app> us/me`, `pay ... via <app>`)
+first missed common bare-imperative scam phrasing ("Venmo $100 to this
+account") because that list of verbs is inherently incomplete, and then,
+when "pay" was added to close that gap, it caught ordinary gig-payroll
+prose ("we pay contractors via PayPal") because "pay" is direction-neutral.
+Enumerating request phrasings is the wrong axis entirely: any verb list
+either misses a real request or catches a real paycheck.
+
+The fix is to invert the check onto *who receives the money*, per
+sentence:
+
+1. `_PAYMENT_APP_AMOUNT_PATTERN` is deliberately broad -- an app name
+   within a short window of a dollar amount, in either order ("Venmo
+   $100" or "$200 via PayPal"). This alone would over-flag every
+   company-to-candidate use of these apps.
+2. `_RECIPIENT_MARKER_PATTERN` looks, in the *same sentence*, for
+   language that marks the candidate as the recipient rather than the
+   payer: the app immediately followed by "you" ("Venmo **you** $50"), a
+   first-person company-as-payer construction ("we pay", "we will pay",
+   "we reimburse", "we will send you", "we use `<app>` to"), or a
+   payment-to-candidate noun ("reimburse[ment]", "stipend", "payroll",
+   "paid via/through").
+3. `_requests_payment_via_app` flags a sentence only if the broad trigger
+   fires *and* no recipient marker is present in that same sentence --
+   sentence-scoped, not document-scoped, so a benign "we use PayPal to
+   reimburse expenses" sentence elsewhere in a posting cannot neutralize
+   an actual scam request in a different sentence.
 """
 
 import re
@@ -74,30 +101,60 @@ _FEE_PATTERN = re.compile(
 # "security deposit") because "we will deposit $500 into your account" is
 # ordinary, legitimate payroll phrasing with the money flowing the other
 # direction; only bare "pay"/"send"/"transfer"/etc. plus "$" is treated as
-# a request *from* the applicant. Peer-to-peer app names (PayPal, Venmo,
-# Zelle, cash apps) are deliberately NOT in this list -- see
-# `_PAYMENT_APP_DIRECTED_PATTERN` below for why they need a stricter check.
+# a request *from* the applicant. "pay" itself is deliberately excluded --
+# it is direction-neutral ("we pay $200 per day" is ordinary compensation
+# language) unlike "send"/"wire"/"mail"/"transfer", which are imperative
+# verbs overwhelmingly aimed at the reader in this context. Peer-to-peer
+# app names (PayPal, Venmo, Zelle, cash apps) are deliberately NOT in this
+# list -- see `_PAYMENT_APP_AMOUNT_PATTERN` / `_RECIPIENT_MARKER_PATTERN`
+# below for why they need a recipient-aware check instead of a verb list.
 _PAYMENT_VERB_PATTERN = re.compile(
     r"\b(?:send|wire|mail|transfer)\b[^.\n]{0,40}\$\s?\d",
     re.IGNORECASE,
 )
 
-# Peer-to-peer payment apps are just as common as a company-to-candidate
-# rail (reimbursements, stipends, gig payroll -- "We will Venmo you $50
-# for your travel stipend") as an applicant-to-scammer one, so a bare app
-# name next to a dollar figure is not evidence of anything: that failure
-# mode is exactly "we pay $200 per day" misread as "send $200", just via a
-# different token. Only an app name paired with an explicit ask directed
-# *at* the applicant is flagged: "<app> us/me ..." (the app used as an
-# imperative verb aimed at the reader), or a payment verb followed by
-# "via/through/using <app>" (the verb already establishes who is supposed
-# to be paying whom).
-_PAYMENT_APP_DIRECTED_PATTERN = re.compile(
-    r"\b(?:venmo|zelle|paypal|cash\s?app|e-?transfer)\b\s+(?:us|me)\b"
-    r"|\b(?:send|pay|wire|mail|transfer)\b[^.\n]{0,40}\b(?:via|through|using)\s+"
-    r"(?:venmo|zelle|paypal|cash\s?app|e-?transfer)\b",
+# Broad, deliberately over-inclusive: an app name within a short window of
+# a dollar amount, in either order. On its own this matches plenty of
+# ordinary payroll prose too -- see `_RECIPIENT_MARKER_PATTERN`, which is
+# what actually decides whether a given sentence is flagged.
+_PAYMENT_APP_AMOUNT_PATTERN = re.compile(
+    r"\b(?:venmo|zelle|paypal|cash\s?app|e-?transfer)\b[^.\n]{0,40}\$\s?\d"
+    r"|\$\s?\d[^.\n]{0,40}\b(?:venmo|zelle|paypal|cash\s?app|e-?transfer)\b",
     re.IGNORECASE,
 )
+
+# Marks the candidate as the *recipient* of the money, not the payer.
+# Presence of any of these in the same sentence as a
+# `_PAYMENT_APP_AMOUNT_PATTERN` match means that sentence is not a payment
+# request from the applicant.
+_RECIPIENT_MARKER_PATTERN = re.compile(
+    r"\b(?:venmo|zelle|paypal|cash\s?app|e-?transfer)\s+you\b(?:\s+the\b)?"
+    r"|\bwe\s+(?:pay|will\s+pay|reimburse|will\s+send\s+you)\b"
+    r"|\bwe\s+use\s+(?:venmo|zelle|paypal|cash\s?app|e-?transfer)\s+to\b"
+    r"|\breimburse(?:ment)?\b|\bstipend\b|\bpayroll\b|\bpaid\s+(?:via|through)\b",
+    re.IGNORECASE,
+)
+
+# Sentences are split on terminal punctuation or a newline so that a
+# recipient marker in one sentence of a posting cannot suppress an actual
+# payment request made in a different sentence of the same posting.
+_SENTENCE_SPLIT_PATTERN = re.compile(r"(?<=[.!?])\s+|\n+")
+
+
+def _sentences(text: str) -> list[str]:
+    return [s for s in _SENTENCE_SPLIT_PATTERN.split(text) if s.strip()]
+
+
+def _requests_payment_via_app(text: str) -> bool:
+    """Return whether any sentence of `text` asks the applicant to pay via
+    a peer-to-peer app, as opposed to describing the app as a rail the
+    company uses to pay the candidate."""
+    return any(
+        _PAYMENT_APP_AMOUNT_PATTERN.search(sentence)
+        and not _RECIPIENT_MARKER_PATTERN.search(sentence)
+        for sentence in _sentences(text)
+    )
+
 
 # Untraceable payment methods are a classic, hard-to-evade scam signal on
 # their own -- no dollar amount needs to appear nearby.
@@ -118,7 +175,6 @@ _BANKING_PATTERN = re.compile(
 _HIGH_RISK_PATTERNS: list[tuple[re.Pattern[str], str]] = [
     (_FEE_PATTERN, "Requests payment from the applicant"),
     (_PAYMENT_VERB_PATTERN, "Requests payment from the applicant"),
-    (_PAYMENT_APP_DIRECTED_PATTERN, "Requests payment from the applicant"),
     (_UNTRACEABLE_PAYMENT_PATTERN, "Requests payment via an untraceable method"),
     (_BANKING_PATTERN, "Requests banking or other sensitive personal information"),
 ]
@@ -197,6 +253,14 @@ def detect_red_flags(job: ParsedJob, fit: FitResult, rules: ScoringRules) -> Red
         if pattern.search(text):
             _add(label)
             risk = RiskLevel.HIGH
+
+    # Sentence-scoped, not a simple pattern/label pair, because deciding
+    # whether a peer-to-peer-app + dollar-amount match is a scam request
+    # requires checking who the *recipient* marker in that same sentence
+    # names -- see `_requests_payment_via_app`.
+    if _requests_payment_via_app(text):
+        _add("Requests payment from the applicant")
+        risk = RiskLevel.HIGH
 
     for pattern, label in _MEDIUM_RISK_PATTERNS:
         if pattern.search(text):
