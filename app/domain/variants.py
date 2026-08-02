@@ -1,7 +1,14 @@
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 
 class ResumeVariant(BaseModel):
+    # Loaded once and cached (see app.documents.resume_variant_selector.load_variants)
+    # and shared across every caller for the process lifetime, so it must be
+    # frozen -- the same fix ScoringRules already applies for the same reason:
+    # a mutable cached config is one in-place edit away from corrupting every
+    # other caller's view of it.
+    model_config = ConfigDict(frozen=True)
+
     id: str
     name: str
     target_roles: list[str] = Field(default_factory=list)
