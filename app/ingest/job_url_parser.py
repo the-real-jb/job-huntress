@@ -5,12 +5,14 @@ too thin to use.
 This module is the project's only outbound HTTP path, and its defining
 property is that it gives up politely rather than trying harder. When a
 major job board serves a 403 or a JS-only shell to a plain fetch, or
-robots.txt disallows the path, the correct response is not "retry with a
-different header" or "render the page" -- it is to `raise` a typed error
-whose message tells the user to paste the description instead. This module
-must never bypass a CAPTCHA or anti-bot control, scrape behind an
-authenticated session, retry with spoofed or rotated headers, render
-JavaScript, or ignore `robots.txt`.
+robots.txt disallows the path -- including the path a redirect ultimately
+lands on, which is re-checked separately from the originally requested
+URL -- the correct response is not "retry with a different header" or
+"render the page" -- it is to `raise` a typed error whose message tells
+the user to paste the description instead. This module must never bypass
+a CAPTCHA or anti-bot control, scrape behind an authenticated session,
+retry with spoofed or rotated headers, render JavaScript, or ignore
+`robots.txt`.
 
 `fetcher` and `extractor` are injectable on `import_from_url`, and `opener`
 is injectable on `is_fetch_allowed`, precisely so tests never need a real
@@ -61,7 +63,7 @@ class FetchBlocked(Exception):
 class ThinExtraction(Exception):
     """The fetch succeeded, but not enough readable text came out of it.
 
-    Raised when `extractor` returns `None` or fewer than
+    Raised when `extractor` raises, returns `None`, or returns fewer than
     `MIN_EXTRACTED_CHARS` non-whitespace characters -- typically a
     JS-rendered shell, a login wall, or a cookie-consent interstitial
     disguised as a full page. The bytes fetched were real; there is just
@@ -124,17 +126,40 @@ def _default_robots_opener(robots_url: str) -> str:
         return str(response.read().decode(charset, errors="replace"))
 
 
-def _default_fetcher(url: str) -> str:
+def _open_and_validate(url: str) -> tuple[bytes, str, str]:
+    """Fetch `url`'s raw bytes, honoring robots.txt on both ends of a
+    redirect, and return `(body, charset, final_url)`.
+
+    `urlopen` follows 301/302/303/307/308 redirects on its own via the
+    default `HTTPRedirectHandler`, with no re-check of its own. Checking
+    robots.txt only against the originally requested `url` would let a
+    site 302 an allowed path to a disallowed one -- or to a different host
+    entirely -- and have that content fetched anyway, which is exactly the
+    "never ignore robots.txt" guarantee this module exists to keep. So
+    robots.txt is checked twice: once before opening the connection at all
+    (`url`), and once against `response.geturl()` (`final_url`) once the
+    redirect, if any, has already happened. A disallowed final URL raises
+    `FetchBlocked` -- this is never a cue to strip the redirect, follow it
+    with a different client, or fall back to the original URL's content;
+    the only correct response is the same as any other block.
+    """
     if not is_fetch_allowed(url):
         raise FetchBlocked(f"robots.txt disallows fetching {url}. {PASTE_HINT}")
 
     request = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
     with urllib.request.urlopen(request, timeout=20) as response:
+        final_url = str(response.geturl())
+        if final_url != url and not is_fetch_allowed(final_url):
+            raise FetchBlocked(
+                f"{url} redirected to {final_url}, which robots.txt disallows "
+                f"fetching. {PASTE_HINT}"
+            )
+
         body = response.read(MAX_RESPONSE_BYTES + 1)
         if len(body) > MAX_RESPONSE_BYTES:
             raise FetchBlocked(
-                f"Response from {url} exceeded {MAX_RESPONSE_BYTES} bytes; refusing to "
-                f"process it. {PASTE_HINT}"
+                f"Response from {final_url} exceeded {MAX_RESPONSE_BYTES} bytes; "
+                f"refusing to process it. {PASTE_HINT}"
             )
         # The brief's reference fetcher decoded every response as UTF-8
         # with errors="replace", which silently mangles any page served
@@ -144,7 +169,26 @@ def _default_fetcher(url: str) -> str:
         # charset, and only falling back to UTF-8 when none is declared,
         # keeps that text intact.
         charset = response.headers.get_content_charset(failobj="utf-8")
-        return str(body.decode(charset, errors="replace"))
+        return body, charset, final_url
+
+
+def _default_fetcher(url: str) -> str:
+    body, charset, _final_url = _open_and_validate(url)
+    return str(body.decode(charset, errors="replace"))
+
+
+def _default_fetcher_with_final_url(url: str) -> tuple[str, str]:
+    """Like `_default_fetcher`, but also returns the URL actually fetched.
+
+    Used only by `import_from_url`'s default (no injected `fetcher`) path,
+    so that `RawSource.source_url` and `normalize_source` reflect what was
+    actually fetched after any redirect rather than what was requested.
+    Kept separate from `_default_fetcher` so that function's public
+    `Callable[[str], str]` shape -- the same shape any injected `fetcher`
+    must have -- does not need to change.
+    """
+    body, charset, final_url = _open_and_validate(url)
+    return str(body.decode(charset, errors="replace")), final_url
 
 
 def _default_extractor(html: str) -> str | None:
@@ -161,36 +205,56 @@ def import_from_url(
     """Fetch `url`, extract its readable text, and wrap it as a `RawSource`.
 
     Raises `FetchBlocked` if the fetch itself fails for any reason
-    (robots.txt disallows it, a non-200 status, a network error, an
-    oversized response). Raises `ThinExtraction` if the fetch succeeds but
-    fewer than `MIN_EXTRACTED_CHARS` non-whitespace characters come out of
-    `extractor` -- typically a JS-only shell or a login wall. Both
-    exceptions carry a message pointing the user at pasting the
-    description instead; neither is ever a cue to retry, rotate headers,
-    or render JavaScript.
+    (robots.txt disallows it -- including robots.txt disallowing the URL a
+    redirect ultimately lands on -- a non-200 status, a network error, or
+    an oversized response). Raises `ThinExtraction` if the fetch succeeds
+    but `extractor` raises, returns `None`, or returns fewer than
+    `MIN_EXTRACTED_CHARS` non-whitespace characters -- typically a
+    JS-only shell or a login wall. Both exceptions carry a message
+    pointing the user at pasting the description instead; neither is ever
+    a cue to retry, rotate headers, or render JavaScript.
+
+    When no `fetcher` is injected, the *final* URL (after following any
+    redirect) is used for `RawSource.source_url` and `normalize_source`,
+    since that is what was actually fetched. A caller-supplied `fetcher`
+    has no way to report a final URL through its `Callable[[str], str]`
+    shape, so in that case the requested `url` is used as-is.
     """
-    fetch = fetcher or _default_fetcher
     extract = extractor or _default_extractor
 
+    final_url = url
     try:
-        html = fetch(url)
+        if fetcher is None:
+            html, final_url = _default_fetcher_with_final_url(url)
+        else:
+            html = fetcher(url)
     except FetchBlocked:
         raise
     except Exception as exc:
         raise FetchBlocked(f"Could not fetch {url}: {exc}. {PASTE_HINT}") from exc
 
-    text = extract(html)
+    try:
+        text = extract(html)
+    except (FetchBlocked, ThinExtraction):
+        raise
+    except Exception as exc:
+        raise ThinExtraction(
+            f"Could not extract text from {final_url}: {exc}. {PASTE_HINT}"
+        ) from exc
+
+    if text is None:
+        raise ThinExtraction(f"Extracted no text from {final_url}. {PASTE_HINT}")
+
     # The threshold is checked against stripped, non-whitespace length --
     # not raw `len(text)` -- so an extractor that returns hundreds of
     # characters of blank lines and whitespace (a real possibility for a
     # nearly-empty page with generous line breaks) is correctly treated as
     # thin instead of sneaking past the floor on whitespace alone.
-    usable_length = len(text.strip()) if text is not None else 0
+    usable_length = len(text.strip())
     if usable_length < MIN_EXTRACTED_CHARS:
         raise ThinExtraction(
-            f"Extracted only {usable_length} usable characters from {url} "
+            f"Extracted only {usable_length} usable characters from {final_url} "
             f"(need at least {MIN_EXTRACTED_CHARS}). {PASTE_HINT}"
         )
 
-    assert text is not None  # narrows for mypy; usable_length check already ruled this out
-    return RawSource(source=normalize_source(url), source_url=url, raw_text=text)
+    return RawSource(source=normalize_source(final_url), source_url=final_url, raw_text=text)

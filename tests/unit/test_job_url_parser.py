@@ -8,6 +8,7 @@ from app.ingest.job_url_parser import (
     FetchBlocked,
     ThinExtraction,
     _default_fetcher,
+    _default_fetcher_with_final_url,
     import_from_url,
     is_fetch_allowed,
 )
@@ -202,14 +203,23 @@ class _FakeHeaders:
 
 
 class _FakeHTTPResponse:
-    def __init__(self, body: bytes, charset: str | None) -> None:
+    def __init__(self, body: bytes, charset: str | None, final_url: str | None = None) -> None:
         self._body = body
         self.headers = _FakeHeaders(charset)
+        # Defaults to a sentinel rather than echoing back whatever URL was
+        # requested, since a fake response has no way to know that URL on
+        # its own -- tests that care about "no redirect happened" pass
+        # `final_url=` explicitly equal to the requested URL instead of
+        # relying on an assumption baked into this default.
+        self._final_url = final_url or "https://example.com/jobs/1"
 
     def read(self, amt: int | None = None) -> bytes:
         if amt is None:
             return self._body
         return self._body[:amt]
+
+    def geturl(self) -> str:
+        return self._final_url
 
     def __enter__(self) -> "_FakeHTTPResponse":
         return self
@@ -246,3 +256,98 @@ def test_default_fetcher_refuses_oversized_response(monkeypatch):
 
     with pytest.raises(FetchBlocked, match="paste"):
         _default_fetcher("https://example.com/jobs/1")
+
+
+# --- extractor exceptions become ThinExtraction, not a raw traceback ---
+#
+# `extract(html)` had no guard: if `trafilatura.extract()` (or an injected
+# extractor) raised on malformed markup instead of returning `None`, the
+# exception would propagate straight past `import_from_url` and past the
+# CLI's `(FetchBlocked, ThinExtraction, FileNotFoundError, ValueError)`
+# handler, surfacing as an unhandled traceback instead of a "paste the
+# description instead" message. Every failure path in this module is
+# supposed to be typed and paste-directed; this closes the one that wasn't.
+
+
+def test_extractor_exception_becomes_thin_extraction_with_paste_hint():
+    def broken_extractor(html: str) -> str | None:
+        raise ValueError("malformed markup")
+
+    with pytest.raises(ThinExtraction, match="paste"):
+        import_from_url(
+            "https://example.com/job/1",
+            fetcher=lambda url: "<html></html>",
+            extractor=broken_extractor,
+        )
+
+
+# --- robots.txt is re-checked against the URL actually fetched, not just
+# the URL requested ---
+#
+# `urlopen` follows redirects (301/302/303/307/308) on its own via the
+# default `HTTPRedirectHandler`, with no robots.txt re-check of its own. A
+# site could 302 an allowed URL to a disallowed path -- or to a different
+# host entirely -- and, absent a second check, have that content fetched
+# anyway: a real gap in the "never ignore robots.txt" guarantee. These
+# cases pin that the final URL (`response.geturl()`) is re-checked, that a
+# disallowed final URL raises `FetchBlocked` rather than being silently
+# fetched, and that a successful redirect to an *allowed* URL is recorded
+# as the actual `source_url` -- reflecting what was fetched, not what was
+# requested. Both exercise `import_from_url`'s real default path (no
+# `fetcher` injected) against a faked `urlopen`, so nothing here opens a
+# real socket.
+
+
+def test_default_fetcher_with_final_url_reports_the_redirected_url(monkeypatch):
+    requested_url = "https://example.com/jobs/1"
+    final_url = "https://example.com/jobs/1/canonical"
+    fake_response = _FakeHTTPResponse(
+        LONG_TEXT.encode("utf-8"), charset="utf-8", final_url=final_url
+    )
+    monkeypatch.setattr(job_url_parser, "is_fetch_allowed", lambda url: True)
+    monkeypatch.setattr(
+        job_url_parser.urllib.request, "urlopen", lambda request, timeout=None: fake_response
+    )
+
+    html, reported_final_url = _default_fetcher_with_final_url(requested_url)
+
+    assert reported_final_url == final_url
+    assert "Senior SDET" in html
+
+
+def test_import_from_url_records_final_url_after_allowed_redirect(monkeypatch):
+    requested_url = "https://example.com/jobs/1"
+    final_url = "https://example.com/jobs/1/canonical"
+    fake_response = _FakeHTTPResponse(
+        LONG_TEXT.encode("utf-8"), charset="utf-8", final_url=final_url
+    )
+    monkeypatch.setattr(job_url_parser, "is_fetch_allowed", lambda url: True)
+    monkeypatch.setattr(
+        job_url_parser.urllib.request, "urlopen", lambda request, timeout=None: fake_response
+    )
+
+    raw = import_from_url(requested_url, extractor=lambda html: LONG_TEXT)
+
+    assert raw.source_url == final_url
+
+
+def test_import_from_url_raises_fetch_blocked_when_redirect_target_disallowed(monkeypatch):
+    requested_url = "https://example.com/jobs/1"
+    disallowed_final_url = "https://tracker.example.com/blocked/1"
+    fake_response = _FakeHTTPResponse(
+        LONG_TEXT.encode("utf-8"), charset="utf-8", final_url=disallowed_final_url
+    )
+
+    def fake_is_fetch_allowed(url: str) -> bool:
+        # The originally requested URL is allowed; only the redirect
+        # target is not -- pinning that the second check is what catches
+        # this, not the first.
+        return url == requested_url
+
+    monkeypatch.setattr(job_url_parser, "is_fetch_allowed", fake_is_fetch_allowed)
+    monkeypatch.setattr(
+        job_url_parser.urllib.request, "urlopen", lambda request, timeout=None: fake_response
+    )
+
+    with pytest.raises(FetchBlocked, match="paste"):
+        import_from_url(requested_url, extractor=lambda html: LONG_TEXT)
