@@ -18,3 +18,5 @@ Requirements:
 - Deep knowledge of prompt injection, hallucination risks, and OWASP standards.
 - Experience building or securing agentic AI systems.
 - Background in fintech or a highly regulated industry is a plus.
+
+SecureAI works with clients across several industries, and this engagement runs mostly asynchronously with only a light weekly check-in. We provide clear scoping documents up front, respect each consultant's own tooling choices, and pay on a reliable biweekly invoice cycle. Consultants who deliver strong findings are frequently invited back for additional scopes, and the strongest performers can expect the relationship to keep growing well past the original assignment.

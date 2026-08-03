@@ -15,3 +15,5 @@ Requirements:
 - 5+ years of software engineering experience.
 - Strong knowledge of Python and web frameworks.
 - Must be willing to relocate to San Francisco.
+
+Bay Area Tech is a well-funded, late-stage startup headquartered in downtown San Francisco. We believe our best work happens when the whole team is together in person, so this position offers no flexibility on where you sit, and no exceptions are made. We offer a competitive base salary, meaningful equity, comprehensive health coverage, and a daily lunch stipend for everyone working from our office.

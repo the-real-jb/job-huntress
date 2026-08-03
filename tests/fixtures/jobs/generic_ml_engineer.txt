@@ -17,3 +17,5 @@ Requirements:
 - Strong Python programming skills.
 - Deep expertise in PyTorch and machine learning fundamentals.
 - Experience with model training and deployment.
+
+Tech Giant is a large, established technology company with thousands of engineers spread across many product lines. This role sits within our core recommendation systems group, working alongside applied scientists and platform engineers to bring new models into production at scale. We offer a competitive base salary, an annual bonus, standard health benefits, and a generous 401k match. Relocation assistance is available for strong candidates moving to the Seattle area, and our office includes catered lunches, an on-site gym, and a quiet, focus-friendly floor plan for engineers who prefer heads-down work.
