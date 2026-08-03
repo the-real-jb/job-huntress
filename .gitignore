@@ -15,3 +15,4 @@ data/job_posts/
 data/resumes/
 !data/**/.gitkeep
 .superpowers/
+conductor/

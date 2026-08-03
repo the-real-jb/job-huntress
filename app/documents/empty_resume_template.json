@@ -1,0 +1,49 @@
+{
+  "personal_info": {
+    "name": "[Full Name]",
+    "title": "[Professional Title]",
+    "location": "[City, State]",
+    "email": "[Email Address]",
+    "linkedin": "[LinkedIn Profile URL]",
+    "website": "[Personal Website/Portfolio URL]"
+  },
+  "summary": "[A concise professional summary highlighting your core expertise, achievements, and career goals.]",
+  "skills": {
+    "skill_category_1_e_g_frontend": [
+      "[Skill 1]",
+      "[Skill 2]"
+    ],
+    "skill_category_2_e_g_backend": [
+      "[Skill 3]",
+      "[Skill 4]"
+    ]
+  },
+  "experience": [
+    {
+      "title": "[Job Title]",
+      "company": "[Company Name]",
+      "location": "[Location / Remote]",
+      "start_date": "[Month Year]",
+      "end_date": "[Month Year or Present]",
+      "responsibilities": [
+        "[Action-oriented bullet point describing a key responsibility, metric, or achievement.]",
+        "[Action-oriented bullet point describing a key responsibility, metric, or achievement.]"
+      ]
+    }
+  ],
+  "education": [
+    {
+      "institution": "[Institution Name]",
+      "degree": "[Degree/Major]",
+      "graduation_year": "[Year]",
+      "honors": "[Optional: Any honors, e.g., Summa Cum Laude]"
+    }
+  ],
+  "certifications": [
+    {
+      "name": "[Certification Name]",
+      "id": "[Optional: Certification ID]",
+      "year": "[Year or 'In Progress']"
+    }
+  ]
+}
