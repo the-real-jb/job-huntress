@@ -1,0 +1,22 @@
+Role: AI QA Engineer
+Company: Right Skale
+Location: Charlotte, NC (Remote US)
+Type: W2 contract
+Rate: $75/hr
+
+We are seeking an experienced AI QA Engineer to join our fast-growing fintech client. As part of a highly regulated SOC 2 environment, you will be critical in ensuring the safety and reliability of our generative AI tools. 
+
+Key Responsibilities:
+- Lead LLM evaluation efforts for multiple large language models.
+- Implement RAG validation to ensure high precision in retrieval augmented generation pipelines.
+- Conduct rigorous hallucination testing to maintain safety.
+- Write robust end-to-end tests using Playwright and Cypress.
+- Perform deep API testing of our microservices architecture.
+- Integrate quality gates into our CI/CD pipelines (GitHub Actions).
+
+Requirements:
+- 5+ years of test automation experience.
+- Strong background in API testing and regression testing.
+- Prior experience in banking or financial services is highly preferred.
+- Deep understanding of prompt engineering and LLMOps.
+- Must be a US citizen eligible to work on a W2 contract basis.

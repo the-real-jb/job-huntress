@@ -1,0 +1,17 @@
+Role: Software Engineer
+Company: Bay Area Tech
+Location: San Francisco, CA (Onsite)
+Type: Full-time
+Salary: $150,000 - $180,000 annually
+
+Join our rapidly growing team in the heart of San Francisco! This is a strict onsite position. Relocation is required if you are not currently in the Bay Area. No remote work is permitted.
+
+Responsibilities:
+- Develop robust backend services in Python.
+- Build and maintain RESTful APIs.
+- Work closely with frontend engineers to deliver seamless user experiences.
+
+Requirements:
+- 5+ years of software engineering experience.
+- Strong knowledge of Python and web frameworks.
+- Must be willing to relocate to San Francisco.

@@ -1,0 +1,21 @@
+Role: AI Governance Consultant
+Company: Enterprise Risk Solutions
+Location: Charlotte, NC (Hybrid)
+Type: 1099
+Rate: $80/hr
+
+Join our team as an AI Governance Consultant on a 1099 basis to help our clients navigate the complex landscape of AI regulation and risk. You will work directly with our banking clients in Charlotte, NC on a hybrid schedule.
+
+Responsibilities:
+- Establish AI governance frameworks aligned with NIST AI RMF and ISO standards.
+- Assess model risk for generative AI implementations.
+- Champion responsible AI practices across the organization.
+- Gather audit evidence for SOC 2 compliance regarding AI systems.
+- Partner with compliance and risk teams to ensure regulatory alignment.
+- Implement AI observability and AI monitoring solutions.
+
+Requirements:
+- Deep expertise in AI governance and compliance.
+- Experience with NIST, SOC 2, and ISO frameworks.
+- Strong understanding of model risk management.
+- Prior experience in financial services or other regulated industries.

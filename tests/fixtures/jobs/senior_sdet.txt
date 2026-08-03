@@ -1,0 +1,21 @@
+Role: Senior SDET
+Company: Quality First
+Location: Greenville, SC (Hybrid)
+Type: W2 contract
+Rate: $60/hr
+
+We are seeking a Senior Software Development Engineer in Test (SDET) for a W2 contract position. The role requires working hybrid out of our Greenville, SC office.
+
+You will be responsible for:
+- Building and maintaining end-to-end testing frameworks using Playwright and Cypress.
+- Performing extensive API testing using Postman and custom scripts.
+- Integrating test automation into CI/CD pipelines via Jenkins and GitHub Actions.
+- Leading regression testing cycles for major releases in financial services.
+- Defining quality gates to ensure release readiness.
+- Managing defect management processes and providing test evidence.
+
+Requirements:
+- 7+ years of experience in test automation.
+- Expertise in Playwright, Cypress, and API testing.
+- Strong CI/CD experience.
+- Solid understanding of test strategy and quality gates.

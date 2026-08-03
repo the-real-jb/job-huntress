@@ -1,0 +1,20 @@
+Role: LLM Evaluation Consultant
+Company: AI Startup
+Location: Remote US
+Type: Consulting engagement
+Rate: $90/hr
+
+We are looking for a specialized LLM Evaluation Consultant to help us build a state-of-the-art evaluation framework for our new agentic AI products. 
+
+In this role, you will:
+- Define the test strategy for our core language models.
+- Evaluate model outputs using frameworks like RAGAS and DeepEval.
+- Monitor production performance using LangSmith.
+- Advise our engineering teams on advanced prompt engineering techniques to improve model grounding.
+- Implement automated test automation for our data pipelines.
+
+Requirements:
+- Proven experience in LLM evaluation and generative AI.
+- Familiarity with LangSmith, RAGAS, and DeepEval.
+- Ability to build complex test strategies from the ground up.
+- Excellent communication skills for a consulting engagement.

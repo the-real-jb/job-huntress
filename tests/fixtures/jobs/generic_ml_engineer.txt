@@ -1,0 +1,19 @@
+Role: Machine Learning Engineer
+Company: Tech Giant
+Location: Seattle, WA (Onsite)
+Type: Full-time permanent
+Salary: $160,000/yr
+
+We are looking for a Machine Learning Engineer to join our core data science team in Seattle. This is a full-time, permanent position requiring onsite presence.
+
+Responsibilities:
+- Train and deploy large-scale machine learning models using PyTorch.
+- Optimize deep learning architectures for performance and scale.
+- Collaborate with data scientists to implement new algorithms.
+- Maintain and improve our data pipelines.
+
+Requirements:
+- PhD or MS in Computer Science or related field.
+- Strong Python programming skills.
+- Deep expertise in PyTorch and machine learning fundamentals.
+- Experience with model training and deployment.

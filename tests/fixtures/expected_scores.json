@@ -1,0 +1,11 @@
+{
+  "ai_qa_engineer.txt": {"allowed_grades": ["A"]},
+  "llm_evaluation_consultant.txt": {"allowed_grades": ["A"]},
+  "ai_governance_consultant.txt": {"allowed_grades": ["A", "B"]},
+  "agentic_ai_security_consultant.txt": {"allowed_grades": ["A", "B"]},
+  "senior_sdet.txt": {"allowed_grades": ["B"]},
+  "generic_ml_engineer.txt": {"allowed_grades": ["C", "D"]},
+  "low_quality_spam.txt": {"allowed_grades": ["D"]},
+  "underpaid_role.txt": {"allowed_grades": ["D"]},
+  "out_of_location.txt": {"allowed_grades": ["D"]}
+}

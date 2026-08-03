@@ -1,0 +1,20 @@
+Role: Agentic AI Security Consultant
+Company: SecureAI
+Location: Remote US
+Type: Contract
+Rate: $85/hr
+
+Are you passionate about the intersection of cybersecurity and artificial intelligence? We are looking for an Agentic AI Security Consultant to join us on a remote contract basis.
+
+You will:
+- Conduct security testing on multi-agent architectures.
+- Identify vulnerabilities to prompt injection and other LLM-specific attacks.
+- Ensure our agentic AI systems adhere to OWASP Top 10 for LLMs.
+- Perform safety assessments on new generative AI features.
+- Integrate security checks into our MLOps pipelines.
+
+Requirements:
+- Extensive experience in security testing and vulnerability assessment.
+- Deep knowledge of prompt injection, hallucination risks, and OWASP standards.
+- Experience building or securing agentic AI systems.
+- Background in fintech or a highly regulated industry is a plus.
