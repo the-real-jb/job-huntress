@@ -72,6 +72,8 @@ class PipelineProvider:
         assert RESUME_JSON in prompt
         assert f'"role_title": "{PARSED_JD.role_title}"' in prompt
         assert f'"mission_and_value_prop": "{COMPANY_RECON.mission_and_value_prop}"' in prompt
+        if self.unavailable_at == "cover_letter":
+            raise LLMUnavailable("Cover-letter generation unavailable")
         return "Tailored cover-letter draft"
 
 
@@ -104,3 +106,12 @@ def test_pipeline_stops_before_cover_letter_when_company_recon_is_unavailable():
 
     assert result is None
     assert provider.stages == ["jd_parser", "company_recon"]
+
+
+def test_pipeline_returns_none_when_cover_letter_generation_is_unavailable():
+    provider = PipelineProvider(unavailable_at="cover_letter")
+
+    result = _generate_enriched_cover_letter(provider)
+
+    assert result is None
+    assert provider.stages == ["jd_parser", "company_recon", "cover_letter"]
