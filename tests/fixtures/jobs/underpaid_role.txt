@@ -1,0 +1,23 @@
+Role: QA Automation Tester
+Company: Startup XYZ
+Location: Remote US
+Type: Contract
+Rate: $28/hr
+
+We need a QA tester to help automate our testing processes. Startup XYZ is a small, bootstrapped team building a consumer mobile app, and we are looking for someone who can pitch in on all kinds of tasks while our engineering team is still tiny.
+
+Responsibilities:
+- Write scripts using Playwright.
+- Test our new features before each release.
+- Help with regression testing.
+- Document bugs clearly so the engineering team can reproduce and fix them quickly.
+- Join daily standups and communicate progress directly to the founders.
+
+Requirements:
+- Experience with Playwright.
+- Familiarity with AI tools.
+- Comfortable working independently with minimal oversight.
+- Strong written communication skills, since most collaboration happens asynchronously.
+- Willingness to work hard to meet tight, founder-driven deadlines.
+
+This is a short-term, hourly engagement billed strictly on an invoice basis, with no benefits, equity, or other compensation beyond the stated rate. We are a very early-stage company and cannot offer relocation, sponsorship, or long-term guarantees at this time.

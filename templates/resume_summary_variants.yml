@@ -1,0 +1,59 @@
+- id: ai_quality
+  name: "AI Quality Engineer / LLM Evaluation"
+  target_roles: [llm evaluation, rag testing, ai qa, genai test automation, ai validation,
+                 ai quality engineer, ai assurance]
+  summary: >-
+    Senior SDET and automation engineer focused on GenAI quality gates, LLM evaluation,
+    API/integration testing, AI governance evidence, and production observability for
+    enterprise AI systems.
+  skill_emphasis: [llm evaluation, rag, hallucination, grounding, test automation, api testing,
+                   quality gates, regression testing, ci/cd, test evidence]
+  bullet_priority_rules: ["Lead with LLM/RAG validation work", "Follow with SDET automation depth"]
+
+- id: senior_sdet
+  name: "Senior SDET / QA Automation"
+  target_roles: [sdet, qa automation engineer, test automation lead, quality engineering consultant,
+                 api automation]
+  summary: >-
+    QA automation engineer with fintech experience, specializing in test strategy, API validation,
+    CI/CD quality gates, and emerging AI reliability workflows including RAG testing, agentic
+    workflow validation, and LLM evaluation.
+  skill_emphasis: [playwright, cypress, api testing, test automation, ci/cd, regression testing,
+                   e2e testing, defect management, observability]
+  bullet_priority_rules: ["Lead with framework ownership", "Quantify regression suite improvements"]
+
+- id: ai_governance
+  name: "AI Governance / Risk Controls"
+  target_roles: [ai governance consultant, ai model risk, ai risk controls, responsible ai,
+                 ai compliance]
+  summary: >-
+    Quality engineering professional helping regulated teams produce test evidence, release
+    controls, audit-ready documentation, and measurable validation workflows for enterprise
+    AI adoption.
+  skill_emphasis: [ai governance, responsible ai, model risk, compliance, risk, audit evidence,
+                   regulated, governance, test evidence, soc 2, nist, iso]
+  bullet_priority_rules: ["Lead with regulated fintech delivery", "Emphasize audit readiness"]
+
+- id: ai_security
+  name: "AI Security / Agentic Testing"
+  target_roles: [agentic ai security, prompt injection assessment, ai red team, llm security,
+                 application security testing]
+  summary: >-
+    Security-minded SDET focused on testing AI-enabled applications, agent workflows, API
+    integrations, prompt-injection risk, tool-permission boundaries, and production-readiness
+    controls.
+  skill_emphasis: [prompt injection, agentic ai, multi-agent, owasp, security testing,
+                   api integration, safety assessment, observability]
+  bullet_priority_rules: ["Lead with security-minded QA", "Emphasize authorization testing"]
+
+- id: llmops
+  name: "LLMOps / AI Observability"
+  target_roles: [llmops consultant, ai observability engineer, ai monitoring,
+                 production ai reliability, ai platform quality]
+  summary: >-
+    Senior SDET and automation engineer focused on production AI reliability — observability
+    pipelines, latency, cost and error tracking, drift and safety monitoring, and CI/CD
+    readiness for enterprise AI systems.
+  skill_emphasis: [llmops, mlops, ai observability, ai monitoring, drift detection, datadog,
+                   opentelemetry, splunk, dynatrace, observability, ci/cd]
+  bullet_priority_rules: ["Lead with observability pipeline work", "Quantify monitoring coverage"]

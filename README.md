@@ -1,0 +1,159 @@
+# AI Consulting Opportunity Copilot
+
+A human-in-the-loop automation system that helps identify, score, tailor, track, and prepare applications for AI consulting, contract, freelance, and staffing opportunities. 
+
+## 🚫 What the tool does NOT do
+
+**This system is designed around strict safe-automation boundaries.** It must NOT:
+- Auto-submit applications to Indeed, LinkedIn, Dice, or other job boards.
+- Bypass CAPTCHA or anti-bot controls.
+- Scrape behind authenticated sessions unless explicitly supported by an official API or export.
+- Send recruiter messages without explicit user approval.
+- Fabricate experience, certifications, degrees, or compensation history.
+- Create fake identities or alternate profiles.
+- Apply to jobs blindly.
+- Modify resumes without preserving factual accuracy.
+
+## 🛠️ Setup Instructions
+
+1. Ensure Python 3.11+ is installed.
+2. Clone the repository and navigate into it.
+3. Create a virtual environment and activate it:
+   ```bash
+   python -m venv .venv
+   source .venv/bin/activate
+   ```
+4. Install the package and dependencies:
+   ```bash
+   pip install -e ".[dev]"
+   ```
+5. (Optional) Copy `.env.example` to `.env` if you want LLM-drafted prose. **No key is required to run the tool** — see below.
+
+## 🗝️ Environment Variables
+
+Copy `.env.example` to `.env` to configure your environment. **Every variable is optional.** The core loop — parse, score, recommend, export — runs with no `.env` file at all and no API key set. Keys only unlock LLM-drafted summaries, positioning, and recruiter messages; everything else (parsing, scoring, resume-variant selection, tracking) is deterministic rules code with no network call.
+
+| Variable | Default | Notes |
+|---|---|---|
+| `ANTHROPIC_API_KEY` | unset | Optional. Enables LLM-drafted content when `LLM_PROVIDER=anthropic`. |
+| `OPENAI_API_KEY` | unset | Optional. Enables LLM-drafted content when `LLM_PROVIDER=openai`. |
+| `LLM_PROVIDER` | `anthropic` | Which provider to use for the optional LLM-drafted content. |
+| `DATABASE_URL` | `sqlite:///data/job_huntress.db` | Local SQLite database location. |
+| `DATA_DIR` | `data` | Where job posts, exports, packets, and resume variants are stored. |
+| `LOG_LEVEL` | `INFO` | Logging verbosity. |
+
+There is no model-name setting — the provider modules pick their own default model.
+
+**`openai` is not a project dependency.** It is imported lazily inside `OpenAIProvider`, so it is only needed at runtime if you actually set `LLM_PROVIDER=openai`; run `pip install openai` yourself before doing so, or you'll get an `ImportError` the first time the tool tries to call it.
+
+*Note: Never commit your `.env` file to version control.*
+
+## 🚀 What the tool does
+
+- **Ingests job leads** via manual file import, pasted text (`--stdin`), or URL fetching.
+- **Parses and normalizes** job descriptions with deterministic regex and keyword rules — compensation, location, remote status, contract type, and skills are all extracted in plain Python with no network call and no AI involved. Fit scoring is likewise a deterministic rules engine.
+- **Scores role fit** based on location, compensation, skills (QA, AI/LLM, Fintech/Security).
+- **Recommends resume variants** best suited to the job requirements.
+- **Optionally drafts application materials** with an LLM (tailored summaries, positioning notes, recruiter messages) — only when an API key is configured; otherwise the packet still generates with the deterministic content and simply omits the LLM prose.
+- **Tracks applications** in a local SQLite database with statuses and follow-up dates.
+
+## 💻 CLI Usage
+
+The tool provides a Command Line Interface for core operations. There are seven commands: `ingest`, `score`, `packet`, `list`, `status`, `followups`, and `export`.
+
+```bash
+# Ingest — from a file, from pasted text on stdin, or from a URL.
+# Exactly one of --file / --url / --stdin is required.
+python -m app ingest --file tests/fixtures/jobs/ai_qa_engineer.txt
+cat job_post.txt | python -m app ingest --stdin
+python -m app ingest --url "https://boards.greenhouse.io/example/jobs/12345"
+# Each prints something like: Job <id>: AI QA Engineer — 100/100 Grade A
+
+# Re-score a stored job (e.g. after the scoring rules change)
+python -m app score --job-id <id>
+
+# Generate an application packet; add --cover-letter to also draft a short cover letter
+python -m app packet --job-id <id>
+python -m app packet --job-id <id> --cover-letter
+# Prints: Wrote data/application_packets/<id>/<date>_<company-slug>_<role-slug>_application-packet.md
+#         Review it, then apply manually. This tool never submits applications.
+
+# List stored jobs, optionally filtered by status and/or grade
+python -m app list
+python -m app list --status apply_now
+python -m app list --grade A
+
+# Update a job's tracked status — see "Status ladder" below for the allowed moves
+python -m app status --job-id <id> --set reviewed
+
+# Show follow-ups; --due limits to ones due today or earlier
+python -m app followups
+python -m app followups --due
+
+# Print a stored job's cleaned description as text
+python -m app export --job-id <id>
+```
+
+**Status ladder.** Transitions are enforced and must happen in order — you cannot jump straight
+from `new` to `applied`. Allowed moves:
+
+- `new` → `reviewed` or `apply_now`
+- `reviewed` → `apply_now` or `drafted`
+- `apply_now` → `drafted`
+- `drafted` → `applied`
+- `applied` → `follow_up_due` or `interviewing`
+- `follow_up_due` → `interviewing`
+
+Any non-terminal status can also move directly to a terminal one (`rejected`, `closed`, `skip`)
+at any point. A full walk from a fresh import to "applied" looks like:
+
+```bash
+python -m app status --job-id <id> --set reviewed
+python -m app status --job-id <id> --set apply_now   # or skip straight to drafted from reviewed
+python -m app status --job-id <id> --set drafted
+python -m app status --job-id <id> --set applied
+```
+
+**`ingest --url` expectations.** It respects `robots.txt` and never renders JavaScript, bypasses a CAPTCHA, or scrapes behind a login — this is intended behavior, not a missing feature. In practice that means it succeeds on ATS-hosted postings (Greenhouse, Lever, Workday, and similar) and fails politely on major job boards that return a JS-only shell or a 403 to a plain fetch. On failure it raises an error telling you to paste the description instead — use `ingest --stdin` or `ingest --file`.
+
+## 📊 Dashboard Usage
+
+A Streamlit dashboard will be available (in Phase 2) for visual management of the job queue, score distributions, and application tracking.
+
+## 🔒 Data Privacy Notes
+
+- **Local-first storage**: Application tracking runs entirely on local SQLite.
+- **PII redaction**: Logging automatically redacts emails, phone numbers, and addresses.
+- **No raw data in telemetry**: API keys and raw resume data are kept strictly local.
+
+## ✅ Example Workflow
+
+1. User finds a job posting for "AI Quality & Governance Engineer."
+2. User copies the job URL into the CLI (`python -m app ingest --url ...`).
+3. App parses the role, scores it 91/100, and marks it as Grade A.
+4. App recommends the "AI Quality Engineer / LLM Evaluation" resume variant.
+5. User runs the packet command (`python -m app packet --job-id ...`), generating a recruiter message, tailored resume summary, application notes, and a manual apply checklist.
+6. User reviews the materials and manually applies to the job.
+7. User walks the status ladder as the application progresses — each step must be run in order
+   (see "Status ladder" above):
+   ```bash
+   python -m app status --job-id <id> --set reviewed
+   python -m app status --job-id <id> --set drafted
+   python -m app status --job-id <id> --set applied
+   ```
+8. App schedules a follow-up reminder in 5 business days from the "applied" date.
+
+## 🧪 Testing Instructions
+
+Run the full test suite using pytest:
+```bash
+pytest --cov=app tests/
+```
+Verify type strictness with mypy:
+```bash
+mypy --strict app/
+```
+Check code formatting with Ruff:
+```bash
+ruff check .
+```

@@ -1,0 +1,110 @@
+{
+  "ai_qa_engineer.txt": {
+    "allowed_grades": ["A"],
+    "total": 100,
+    "components": {
+      "work_type": 20,
+      "location": 20,
+      "compensation": 15,
+      "qa_sdet": 15,
+      "ai_llm": 20,
+      "fintech_security": 10
+    }
+  },
+  "llm_evaluation_consultant.txt": {
+    "allowed_grades": ["A"],
+    "total": 95,
+    "components": {
+      "work_type": 20,
+      "location": 20,
+      "compensation": 15,
+      "qa_sdet": 10,
+      "ai_llm": 20,
+      "fintech_security": 10
+    }
+  },
+  "ai_governance_consultant.txt": {
+    "allowed_grades": ["A", "B"],
+    "total": 85,
+    "components": {
+      "work_type": 20,
+      "location": 20,
+      "compensation": 15,
+      "qa_sdet": 0,
+      "ai_llm": 20,
+      "fintech_security": 10
+    }
+  },
+  "agentic_ai_security_consultant.txt": {
+    "allowed_grades": ["A", "B"],
+    "total": 85,
+    "components": {
+      "work_type": 20,
+      "location": 20,
+      "compensation": 15,
+      "qa_sdet": 0,
+      "ai_llm": 20,
+      "fintech_security": 10
+    }
+  },
+  "senior_sdet.txt": {
+    "allowed_grades": ["B"],
+    "total": 77,
+    "components": {
+      "work_type": 20,
+      "location": 20,
+      "compensation": 12,
+      "qa_sdet": 15,
+      "ai_llm": 0,
+      "fintech_security": 10
+    }
+  },
+  "generic_ml_engineer.txt": {
+    "allowed_grades": ["C", "D"],
+    "total": 23,
+    "components": {
+      "work_type": 10,
+      "location": 0,
+      "compensation": 8,
+      "qa_sdet": 0,
+      "ai_llm": 5,
+      "fintech_security": 0
+    }
+  },
+  "low_quality_spam.txt": {
+    "allowed_grades": ["D"],
+    "total": 35,
+    "components": {
+      "work_type": 5,
+      "location": 20,
+      "compensation": 5,
+      "qa_sdet": 0,
+      "ai_llm": 5,
+      "fintech_security": 0
+    }
+  },
+  "underpaid_role.txt": {
+    "allowed_grades": ["D"],
+    "total": 50,
+    "components": {
+      "work_type": 20,
+      "location": 20,
+      "compensation": 0,
+      "qa_sdet": 10,
+      "ai_llm": 0,
+      "fintech_security": 0
+    }
+  },
+  "out_of_location.txt": {
+    "allowed_grades": ["D"],
+    "total": 18,
+    "components": {
+      "work_type": 10,
+      "location": 0,
+      "compensation": 8,
+      "qa_sdet": 0,
+      "ai_llm": 0,
+      "fintech_security": 0
+    }
+  }
+}

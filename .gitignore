@@ -1,0 +1,17 @@
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.env
+*.db
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+data/exports/
+data/application_packets/
+data/job_posts/
+data/resumes/
+!data/**/.gitkeep
+.superpowers/

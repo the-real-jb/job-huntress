@@ -1,0 +1,24 @@
+Role: LLM Evaluation Consultant
+Company: AI Startup
+Location: Remote US
+Type: Consulting engagement
+Rate: $90/hr
+
+We are looking for a specialized LLM Evaluation Consultant to help us build a state-of-the-art evaluation framework for our new agentic AI products. Our current engagements are concentrated in banking and other regulated financial services environments, where every evaluation finding must hold up under model risk review and produce audit evidence suitable for SOC 2 compliance before it reaches production.
+
+In this role, you will:
+- Define the test strategy for our core language models.
+- Evaluate model outputs using frameworks like RAGAS and DeepEval.
+- Monitor production performance using LangSmith.
+- Advise our engineering teams on advanced prompt engineering techniques to improve model grounding.
+- Implement automated test automation for our data pipelines.
+- Document evaluation methodology clearly enough for a bank's internal compliance reviewers to sign off on each release.
+
+Requirements:
+- Proven experience in LLM evaluation and generative AI.
+- Familiarity with LangSmith, RAGAS, and DeepEval.
+- Ability to build complex test strategies from the ground up.
+- Comfort partnering with compliance and risk teams inside a regulated industry.
+- Excellent communication skills for a consulting engagement.
+
+This is a flexible, fully remote consulting engagement with senior-level pay, ongoing work as long as the evaluation program continues, and the chance to define evaluation practice for enterprise-grade generative AI deployments used by real banking clients.

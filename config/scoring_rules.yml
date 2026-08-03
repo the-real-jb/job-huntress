@@ -1,0 +1,120 @@
+rate_floor: 40.0
+
+weights:
+  work_type: 20
+  location: 20
+  compensation: 15
+  qa_sdet: 15
+  ai_llm: 20
+  fintech_security: 10
+
+grade_bands:
+  - {grade: A, min: 85, action: "Apply now"}
+  - {grade: B, min: 70, action: "Worth outreach"}
+  - {grade: C, min: 55, action: "Monitor"}
+  - {grade: D, min: 0,  action: "Skip"}
+
+target_locations:
+  tier_1:
+    - charlotte
+    - fort mill
+    - greenville
+    - spartanburg
+  tier_2:
+    - atlanta
+    - alpharetta
+
+keywords:
+  qa_sdet:
+    - playwright
+    - cypress
+    - selenium
+    - api testing
+    - postman
+    - rest api
+    - test automation
+    - ci/cd
+    - github actions
+    - jenkins
+    - regression testing
+    - e2e testing
+    - end-to-end testing
+    - test strategy
+    - quality gates
+    - release readiness
+    - test evidence
+    - defect management
+  ai_llm:
+    - llm evaluation
+    - rag
+    - retrieval augmented generation
+    - langchain
+    - langgraph
+    - llamaindex
+    - promptfoo
+    - deepeval
+    - ragas
+    - langsmith
+    - llmops
+    - mlops
+    - agentic ai
+    - multi-agent
+    - prompt engineering
+    - prompt injection
+    - ai governance
+    - responsible ai
+    - model risk
+    - ai observability
+    - ai monitoring
+    - hallucination
+    - grounding
+    - drift detection
+    - safety assessment
+    - generative ai
+    - genai
+    - large language model
+    - machine learning
+    - deep learning
+    - data science
+  fintech_security:
+    - financial services
+    - banking
+    - fintech
+    - regulated
+    - governance
+    - risk
+    - compliance
+    - nist
+    - owasp
+    - iso
+    - soc 2
+    - audit evidence
+    - observability
+    - datadog
+    - splunk
+    - dynatrace
+    - opentelemetry
+    - api integration
+    - microservices
+    - security testing
+
+# Terms that mark a posting as a *direct* target match rather than adjacent.
+ai_direct_match:
+  - llm evaluation
+  - rag
+  - prompt injection
+  - ai governance
+  - agentic ai
+  - llmops
+  - ai observability
+  - model risk
+  - hallucination
+ai_general_genai:
+  - generative ai
+  - genai
+  - large language model
+  - prompt engineering
+ai_general_ml:
+  - machine learning
+  - deep learning
+  - data science
