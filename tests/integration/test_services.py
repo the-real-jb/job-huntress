@@ -7,8 +7,9 @@ no API key, no network -- because the brief requires the whole loop to
 work with no LLM configured at all.
 
 Beyond the brief's own cases (Step 1 of the task-20 brief), this file adds
-coverage for four consistency issues the brief's reference code left open
-(see the task-20 report for the full writeup):
+coverage for consistency issues the brief's reference code left open, plus
+two cross-module defects a code review surfaced afterward (see the task-20
+report for the full writeup):
 
 - a re-import attempt is now audited, not silently swallowed
 - `rescore` refreshes red_flags/risk_level/resume_variant/matched_keywords,
@@ -17,6 +18,10 @@ coverage for four consistency issues the brief's reference code left open
   recomputation when the two disagree
 - `generate_packet` derives `recommendation` from the persisted
   `risk_level`/`fit_grade` instead of hardcoding `Recommendation.APPLY`
+- two different postings that merely share a role_title (company is never
+  parsed, and manual paste has no URL) no longer collapse into one lead
+- two leads exported on the same day no longer collide onto the same
+  packet filename and silently overwrite each other on disk
 """
 
 import pytest
@@ -49,6 +54,15 @@ HIGH_RISK_POSTING = """QA Automation Engineer
 ScamCo - Remote
 You will receive your starter kit after sending a money order to cover the equipment fee.
 Playwright and API testing experience required. LLM evaluation experience a plus.
+"""
+
+# Shares its role_title ("QA Automation Engineer") with HIGH_RISK_POSTING
+# above but is otherwise a completely different, unrelated posting -- used
+# to pin the cross-module false-positive dedupe bug (Task 20 code review
+# finding 1) and the packet filename collision bug (finding 2).
+DIFFERENT_JOB_SAME_TITLE_POSTING = """QA Automation Engineer
+Must relocate at your own expense. Rate: $40/hr.
+Selenium experience required.
 """
 
 
@@ -209,3 +223,74 @@ def test_generate_packet_recommendation_reflects_risk_level_not_hardcoded_apply(
     content = path.read_text()
     assert "Recommendation:** skip" in content
     assert "Recommendation:** apply" not in content
+
+
+# --- Additional cases pinning the two cross-module defects a code review ---
+# --- surfaced after the initial implementation (findings 1 and 2). ---
+
+
+def test_reimporting_a_different_job_with_the_same_role_title_creates_a_second_lead(repo):
+    """Cross-module regression: `parse_job` never populates `company`, and a
+    manual paste (no `source_url`) is this tool's primary ingest path. Two
+    entirely different postings that merely share a role_title (e.g. "QA
+    Automation Engineer", which repeats constantly) must not collapse into
+    a single lead -- `app.ingest.dedupe.find_existing` used to trust any
+    `JobRepository.find_duplicate` hit unconditionally, so the second
+    import silently returned the first job's already-scored lead instead
+    of creating its own."""
+    lead_a = import_and_score(
+        RawSource(source="manual", raw_text=HIGH_RISK_POSTING), repo, NullProvider(), load_rules()
+    )
+    lead_b = import_and_score(
+        RawSource(source="manual", raw_text=DIFFERENT_JOB_SAME_TITLE_POSTING),
+        repo,
+        NullProvider(),
+        load_rules(),
+    )
+
+    assert lead_a.role_title == lead_b.role_title == "QA Automation Engineer"
+    assert lead_a.id != lead_b.id
+    assert len(repo.list()) == 2
+    # lead_b must carry its own content, not lead_a's.
+    assert lead_b.description_raw == DIFFERENT_JOB_SAME_TITLE_POSTING
+    assert lead_b.min_hourly_rate == 40
+    # "must relocate ... own expense" trips the mandatory/unpaid relocation
+    # pattern in app.scoring.red_flags -> at least medium risk, unlike
+    # lead_a's unrelated "money order" high-risk flag.
+    assert lead_b.risk_level != "low"
+    assert "Requires mandatory or unpaid relocation" in lead_b.red_flags
+
+
+def test_generate_packet_paths_do_not_collide_for_leads_with_the_same_role_title(repo, tmp_path):
+    """Cross-module regression: `packet_filename` slugs `job.company`
+    (always `None`, since `parse_job` never populates it) and
+    `job.role_title` (frequently repeated). Two distinct leads sharing a
+    role_title used to export to the exact same filename on the same day,
+    so the second `export_packet` call silently overwrote the first job's
+    file on disk while its `ApplicationPacketRow.export_path` kept
+    pointing at (what was now) the wrong job's content."""
+    lead_a = import_and_score(
+        RawSource(source="manual", raw_text=HIGH_RISK_POSTING), repo, NullProvider(), load_rules()
+    )
+    lead_b = import_and_score(
+        RawSource(source="manual", raw_text=DIFFERENT_JOB_SAME_TITLE_POSTING),
+        repo,
+        NullProvider(),
+        load_rules(),
+    )
+    assert lead_a.role_title == lead_b.role_title
+
+    path_a = generate_packet(lead_a.id, repo, NullProvider(), tmp_path)
+    path_b = generate_packet(lead_b.id, repo, NullProvider(), tmp_path)
+
+    assert path_a != path_b
+    assert path_a.exists()
+    assert path_b.exists()
+
+    content_a = path_a.read_text()
+    content_b = path_b.read_text()
+    assert content_a != content_b
+    assert "money order" in content_a
+    assert "Selenium" in content_b
+    assert "Selenium" not in content_a
+    assert "money order" not in content_b

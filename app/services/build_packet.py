@@ -7,7 +7,7 @@ never stores those objects, only their flattened columns -- then hands
 them to the same packet builder `import_and_score` composes at import
 time.
 
-Two places where an obvious re-derivation would silently disagree with
+Three places where an obvious re-derivation would silently disagree with
 already-persisted, already-audited data are handled explicitly rather than
 left to chance:
 
@@ -21,7 +21,9 @@ left to chance:
   disagrees with the one the tracker list shows and `RESUME_VARIANT_
   SELECTED` already audited. `_resolve_variant_choice` makes the
   *persisted* variant win when the two disagree, since that is the value
-  already surfaced to the user and already on the audit trail.
+  already surfaced to the user and already on the audit trail -- while
+  still explaining *why* that variant fits (see its docstring), not just
+  bookkeeping about the override.
 - Recommendation: `JobLead` only persists `risk_level`, never
   `recommendation` -- there is no column for it (see `app.tracker.models`).
   The brief's reference `generate_packet` reconstructed `RedFlagResult`
@@ -31,6 +33,24 @@ left to chance:
   `app.scoring.red_flags.detect_red_flags`'s exact risk-level/grade
   branching so the derived recommendation matches what detection would say
   today, without a schema migration this task was not scoped to make.
+- Export path: `packet_filename` (in `app.documents.application_packet`)
+  slugs `job.company` and `job.role_title`. `app.parsing.job_parser` never
+  populates `company`, so every filename this loop produces degenerates to
+  `{date}_unknown-company_{role-slug}_application-packet.md` -- and role
+  titles repeat constantly ("QA Automation Engineer" is common), so two
+  different leads exported on the same day can collide onto the exact same
+  path and silently overwrite each other on disk while both
+  `ApplicationPacketRow.export_path` rows keep pointing at the one
+  surviving file. `generate_packet` exports into a per-lead subdirectory
+  (`output_dir / lead.id`) so the mandated `YYYY-MM-DD_company_role_
+  application-packet.md` filename format is preserved but collisions
+  across leads are structurally impossible.
+
+`generate_packet` also refuses to build a packet for a lead that has never
+been scored (`fit_score`/`fit_grade` both `None`) rather than fabricating a
+`0`/`Grade.D` result and rendering it as though it were computed -- this
+project's hard "never fabricate" constraint applies to more than LLM
+output.
 """
 
 from pathlib import Path
@@ -71,7 +91,25 @@ def _resolve_variant_choice(
 ) -> VariantChoice:
     """Prefer the persisted `lead.resume_variant` when a fresh selection disagrees.
 
-    See the module docstring for why the persisted choice wins.
+    See the module docstring for why the persisted choice wins. If the
+    persisted variant id no longer exists in the current variant config
+    (e.g. it was removed after being assigned), falls back to the fresh
+    recomputation instead -- referencing a variant object that isn't
+    there would raise `StopIteration` deeper inside `build_packet`.
+
+    An earlier version of this function replaced the substantive "Matched
+    emphasis terms: ..." rationale with pure bookkeeping prose ("Using the
+    resume variant selected..."), so the packet stopped explaining *why*
+    the resume fits at all. This recomputes `select_variant` against just
+    the persisted variant -- reusing its own overlap/title-bonus scoring
+    rather than inventing a second explanation engine -- to get a genuine,
+    persisted-variant-specific rationale, then *appends* the bookkeeping
+    note rather than replacing the substance with it. It also no longer
+    mislabels the freshly recomputed top pick as `runner_up`: that field
+    names the second-place variant within one consistent ranking (see
+    `select_variant`), and the recomputed pick is a different ranking's
+    #1, not this ranking's #2 -- so it belongs in the rationale prose, not
+    in a field whose meaning it would otherwise invert.
     """
     recomputed = select_variant(job, fit, variants)
     persisted_id = lead.resume_variant
@@ -82,19 +120,17 @@ def _resolve_variant_choice(
     if persisted is None:
         return recomputed
 
+    persisted_choice = select_variant(job, fit, [persisted])
+    bookkeeping = (
+        " (Using the variant selected when this lead was last imported or "
+        f"rescored; a fresh selection would now pick '{recomputed.variant_name}' "
+        "instead.)"
+    )
     return VariantChoice(
         variant_id=persisted.id,
         variant_name=persisted.name,
-        rationale=(
-            "Using the resume variant selected when this lead was last "
-            f"imported or rescored ({persisted.name}); a fresh selection "
-            f"against the current fit score would now pick "
-            f"'{recomputed.variant_name}' instead."
-        ),
-        # `VariantChoice.runner_up` holds a variant *name* by convention --
-        # see `select_variant`, which sets it to `ranked[1][2].name` -- not
-        # an id, so this must match that convention rather than leak the id.
-        runner_up=recomputed.variant_name,
+        rationale=persisted_choice.rationale + bookkeeping,
+        runner_up=persisted_choice.runner_up,
     )
 
 
@@ -108,6 +144,16 @@ def generate_packet(
     lead = repo.get(job_id)
     if lead is None:
         raise KeyError(f"No job with id {job_id}")
+    if lead.fit_score is None or lead.fit_grade is None:
+        # Never fabricate a score: a `0`/`Grade.D` stand-in would render in
+        # the packet indistinguishable from a real (if poor) computed
+        # result. Currently unreachable via the service layer's own two
+        # entry points (both always score before persisting), but a lead
+        # reaching here with no score is a caller error, not a "default to
+        # zero" situation.
+        raise ValueError(
+            f"Job {job_id} has not been scored yet -- run import_and_score or rescore first"
+        )
 
     rules = load_rules()
     job = parse_job(RawSource(source=lead.source, raw_text=lead.description_raw), rules)
@@ -115,8 +161,8 @@ def generate_packet(
     job.role_title = lead.role_title
 
     fit = FitResult(
-        total=lead.fit_score or 0,
-        grade=Grade(lead.fit_grade or "D"),
+        total=lead.fit_score,
+        grade=Grade(lead.fit_grade),
         components=[ComponentScore.model_validate(c) for c in lead.score_breakdown],
     )
     risk_level = RiskLevel(lead.risk_level or "low")
@@ -137,7 +183,13 @@ def generate_packet(
         provider=provider,
         include_cover_letter=include_cover_letter,
     )
-    path = export_packet(content, output_dir)
+    # Export into a per-lead subdirectory: `packet_filename` slugs
+    # `job.company` (always None, per `app.parsing.job_parser`) and
+    # `job.role_title` (frequently repeated, e.g. "QA Automation
+    # Engineer"), so two distinct leads exported on the same day can
+    # otherwise produce the exact same filename and silently overwrite
+    # each other. See the module docstring.
+    path = export_packet(content, output_dir / lead.id)
 
     repo.add_packet(
         ApplicationPacketRow(
