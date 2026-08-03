@@ -176,6 +176,36 @@ class TestRoleTitleFirstLineHeuristic:
         job = parse_job(RawSource(source="manual", raw_text=text), load_rules())
         assert job.role_title == "Apply Platform Engineer"
 
+    def test_labelled_first_line_yields_the_bare_title(self):
+        """Every fixture's first line is "Role: <title>", scraped straight
+        from a labelled field. `role_title` must be the bare title, not the
+        literal "Role: " prefix -- that prefix otherwise leaks into prose,
+        the packet H1, `list` output, and the export filename.
+        """
+        text = "Role: AI QA Engineer\nMore details.\n"
+        job = parse_job(RawSource(source="manual", raw_text=text), load_rules())
+        assert job.role_title == "AI QA Engineer"
+
+    def test_unlabelled_first_line_is_unchanged(self):
+        text = "AI QA Engineer\nMore details.\n"
+        job = parse_job(RawSource(source="manual", raw_text=text), load_rules())
+        assert job.role_title == "AI QA Engineer"
+
+    def test_title_merely_containing_a_colon_is_not_mangled(self):
+        """The label strip is anchored to the start of the line, so a title
+        that isn't one of the known label words but happens to contain a
+        colon later on survives intact.
+        """
+        text = "Engineer: Platform\nMore details.\n"
+        job = parse_job(RawSource(source="manual", raw_text=text), load_rules())
+        assert job.role_title == "Engineer: Platform"
+
+    def test_other_label_words_are_also_stripped(self):
+        for label in ("Job Title", "Position", "Title"):
+            text = f"{label}: Senior QA Engineer\nMore details.\n"
+            job = parse_job(RawSource(source="manual", raw_text=text), load_rules())
+            assert job.role_title == "Senior QA Engineer"
+
     def test_falls_back_to_first_line_when_every_line_is_a_cta_phrase(self):
         """If every non-blank line matches the CTA denylist, `_first_line`
 

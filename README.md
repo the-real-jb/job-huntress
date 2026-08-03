@@ -67,7 +67,7 @@ The tool provides a Command Line Interface for core operations. There are seven 
 python -m app ingest --file tests/fixtures/jobs/ai_qa_engineer.txt
 cat job_post.txt | python -m app ingest --stdin
 python -m app ingest --url "https://boards.greenhouse.io/example/jobs/12345"
-# Each prints something like: Job <id>: AI QA Engineer — 91/100 Grade A
+# Each prints something like: Job <id>: AI QA Engineer — 100/100 Grade A
 
 # Re-score a stored job (e.g. after the scoring rules change)
 python -m app score --job-id <id>
@@ -83,8 +83,8 @@ python -m app list
 python -m app list --status apply_now
 python -m app list --grade A
 
-# Update a job's tracked status
-python -m app status --job-id <id> --set applied
+# Update a job's tracked status — see "Status ladder" below for the allowed moves
+python -m app status --job-id <id> --set reviewed
 
 # Show follow-ups; --due limits to ones due today or earlier
 python -m app followups
@@ -92,6 +92,26 @@ python -m app followups --due
 
 # Print a stored job's cleaned description as text
 python -m app export --job-id <id>
+```
+
+**Status ladder.** Transitions are enforced and must happen in order — you cannot jump straight
+from `new` to `applied`. Allowed moves:
+
+- `new` → `reviewed` or `apply_now`
+- `reviewed` → `apply_now` or `drafted`
+- `apply_now` → `drafted`
+- `drafted` → `applied`
+- `applied` → `follow_up_due` or `interviewing`
+- `follow_up_due` → `interviewing`
+
+Any non-terminal status can also move directly to a terminal one (`rejected`, `closed`, `skip`)
+at any point. A full walk from a fresh import to "applied" looks like:
+
+```bash
+python -m app status --job-id <id> --set reviewed
+python -m app status --job-id <id> --set apply_now   # or skip straight to drafted from reviewed
+python -m app status --job-id <id> --set drafted
+python -m app status --job-id <id> --set applied
 ```
 
 **`ingest --url` expectations.** It respects `robots.txt` and never renders JavaScript, bypasses a CAPTCHA, or scrapes behind a login — this is intended behavior, not a missing feature. In practice that means it succeeds on ATS-hosted postings (Greenhouse, Lever, Workday, and similar) and fails politely on major job boards that return a JS-only shell or a 403 to a plain fetch. On failure it raises an error telling you to paste the description instead — use `ingest --stdin` or `ingest --file`.
@@ -114,8 +134,14 @@ A Streamlit dashboard will be available (in Phase 2) for visual management of th
 4. App recommends the "AI Quality Engineer / LLM Evaluation" resume variant.
 5. User runs the packet command (`python -m app packet --job-id ...`), generating a recruiter message, tailored resume summary, application notes, and a manual apply checklist.
 6. User reviews the materials and manually applies to the job.
-7. User updates the status to "applied."
-8. App schedules a follow-up reminder in 5 business days.
+7. User walks the status ladder as the application progresses — each step must be run in order
+   (see "Status ladder" above):
+   ```bash
+   python -m app status --job-id <id> --set reviewed
+   python -m app status --job-id <id> --set drafted
+   python -m app status --job-id <id> --set applied
+   ```
+8. App schedules a follow-up reminder in 5 business days from the "applied" date.
 
 ## 🧪 Testing Instructions
 

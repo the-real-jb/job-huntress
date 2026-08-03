@@ -19,6 +19,19 @@ _REMOTE = re.compile(
 )
 _ONSITE = re.compile(r"\bon-?site\b|\bin-?office\b|\brelocat(?:e|ion)\b", re.IGNORECASE)
 
+# A "remote" hit is disqualified when it's negated earlier in the same
+# sentence (e.g. "No remote work is permitted.", "does not offer remote
+# work"). The `[^.!?\n]{0,20}?` gap is deliberately short and stops at the
+# nearest sentence boundary, so it only catches a negation word that is
+# genuinely modifying *this* "remote" mention -- not an unrelated "no"/"not"
+# several clauses earlier in a longer sentence, which would risk
+# misclassifying an ordinary remote posting as onsite.
+_NEGATED_REMOTE = re.compile(
+    r"\b(?:no|not|does\s+not|isn't|without)\b[^.!?\n]{0,20}?"
+    r"\b(?:fully\s+remote|100%\s+remote|remote|work\s+from\s+home|wfh)\b",
+    re.IGNORECASE,
+)
+
 
 def classify_remote_status(text: str) -> RemoteStatus:
     """Classify a job posting's work arrangement from free-form text.
@@ -32,11 +45,16 @@ def classify_remote_status(text: str) -> RemoteStatus:
     culture... occasional onsite team offsites") resolves to REMOTE rather
     than ONSITE — a defensible default in the absence of a clearer signal.
 
+    A "remote" match that is negated in its own sentence (e.g. "No remote
+    work is permitted.", "This is not a remote role.") is rejected before it
+    can win -- the negation is checked first, so it falls through to the
+    onsite check rather than the negated mention short-circuiting to REMOTE.
+
     Returns UNKNOWN when none of the patterns match.
     """
     if _HYBRID.search(text):
         return RemoteStatus.HYBRID
-    if _REMOTE.search(text):
+    if _REMOTE.search(text) and not _NEGATED_REMOTE.search(text):
         return RemoteStatus.REMOTE
     if _ONSITE.search(text):
         return RemoteStatus.ONSITE

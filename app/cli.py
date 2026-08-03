@@ -138,7 +138,15 @@ def main(argv: list[str] | None = None) -> int:
 
         if args.command == "followups":
             today = date.today()
-            for lead in repo.list(status=ApplicationStatus.APPLIED):
+            # Follow-up tracking spans two statuses: APPLIED (not yet due)
+            # and FOLLOW_UP_DUE (the status literally named for this list).
+            # Interviewing/rejected/closed/skip leads must stay excluded --
+            # a stale follow-up date on a lead that has already moved past
+            # "applied" is not something to chase.
+            leads = repo.list(status=ApplicationStatus.APPLIED) + repo.list(
+                status=ApplicationStatus.FOLLOW_UP_DUE
+            )
+            for lead in leads:
                 if lead.follow_up_date and (not args.due or lead.follow_up_date <= today):
                     print(
                         f"{lead.id}  due {lead.follow_up_date}  {lead.role_title} "

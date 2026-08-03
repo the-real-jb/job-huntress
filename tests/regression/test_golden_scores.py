@@ -3,15 +3,16 @@ from pathlib import Path
 
 import pytest
 
-from app.domain.job import RawSource
 from app.documents.resume_variant_selector import load_variants, select_variant
+from app.domain.job import RawSource
 from app.parsing.job_parser import parse_job
 from app.scoring.fit_score import score_job
 from app.scoring.red_flags import detect_red_flags
 from app.scoring.scoring_rules import load_rules
 
 FIXTURES = Path(__file__).parent.parent / "fixtures" / "jobs"
-EXPECTED = json.loads((Path(__file__).parent.parent / "fixtures" / "expected_scores.json").read_text())
+EXPECTED_PATH = Path(__file__).parent.parent / "fixtures" / "expected_scores.json"
+EXPECTED = json.loads(EXPECTED_PATH.read_text())
 
 
 def evaluate(name: str):
@@ -27,6 +28,26 @@ def test_fixture_earns_its_expected_grade(name):
     assert fit.grade.value in EXPECTED[name]["allowed_grades"], (
         f"{name} scored {fit.total} (grade {fit.grade.value}); "
         f"expected one of {EXPECTED[name]['allowed_grades']}"
+    )
+
+
+@pytest.mark.parametrize("name", sorted(EXPECTED))
+def test_fixture_matches_its_exact_pinned_score(name):
+    """`allowed_grades` alone lets a component swing by up to ~15 points
+    without failing the suite -- exactly how the negated-remote bug in
+    `remote_status_parser` shipped `out_of_location.txt` with a wrong
+    location component and a false "fully remote position" reason while
+    every test here stayed green. Pinning the exact total and each
+    component's `awarded` value closes that gap.
+    """
+    _, fit, _ = evaluate(name)
+    expected = EXPECTED[name]
+    assert fit.total == expected["total"], (
+        f"{name} scored {fit.total}; expected exactly {expected['total']}"
+    )
+    actual_components = {c.name: c.awarded for c in fit.components}
+    assert actual_components == expected["components"], (
+        f"{name} component breakdown {actual_components} != {expected['components']}"
     )
 
 

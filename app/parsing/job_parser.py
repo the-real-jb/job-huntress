@@ -61,6 +61,17 @@ _CTA_LINES = frozenset(
     }
 )
 
+# A scraped posting's first line is often a labelled field ("Role: AI QA
+# Engineer") rather than the bare title. Anchored at the start of the line
+# so it only strips a genuine label prefix -- a title that merely contains
+# a colon later on (e.g. "Engineer: Platform") is untouched, since the
+# match must begin at position 0.
+_ROLE_LABEL_PREFIX = re.compile(r"(?i)^(?:role|job title|position|title)\s*:\s*")
+
+
+def _strip_label(line: str) -> str:
+    return _ROLE_LABEL_PREFIX.sub("", line, count=1)
+
 
 def _clean(text: str) -> str:
     """Return a normalized, human-readable form of `text`.
@@ -85,6 +96,12 @@ def _first_line(text: str) -> str | None:
     title is never discarded just for sharing a word with a CTA phrase
     (e.g. "Apply Platform Engineer" survives intact).
 
+    A leading field label ("Role:", "Job Title:", "Position:", "Title:") is
+    also stripped from whatever line is returned, since many postings open
+    with the title as a labelled field rather than bare text. The strip is
+    anchored to the start of the line, so a title that merely *contains* a
+    colon later on (e.g. "Engineer: Platform") is returned unmangled.
+
     No attempt is made to detect or skip a leading company banner line.
     Unlike a CTA phrase, a company name is drawn from an unbounded
     vocabulary with no reliable rules-based signal to detect it, so
@@ -104,8 +121,8 @@ def _first_line(text: str) -> str | None:
         if first_non_blank is None:
             first_non_blank = stripped
         if stripped.lower() not in _CTA_LINES:
-            return stripped
-    return first_non_blank
+            return _strip_label(stripped)
+    return _strip_label(first_non_blank) if first_non_blank is not None else None
 
 
 def parse_job(raw: RawSource, rules: ScoringRules) -> ParsedJob:

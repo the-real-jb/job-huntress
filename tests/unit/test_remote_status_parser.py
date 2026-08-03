@@ -27,6 +27,23 @@ def test_split_schedule_without_the_word_hybrid_is_still_hybrid():
     assert classify_remote_status(text) is RemoteStatus.HYBRID
 
 
+@pytest.mark.parametrize(
+    "text,expected",
+    [
+        ("No remote work is permitted.", RemoteStatus.UNKNOWN),
+        ("This role does not offer remote work.", RemoteStatus.UNKNOWN),
+        ("This is not a remote role.", RemoteStatus.UNKNOWN),
+        ("100% onsite. No remote.", RemoteStatus.ONSITE),
+    ],
+)
+def test_negated_remote_does_not_classify_as_remote(text, expected):
+    """A negation immediately in front of "remote" (within the same
+    sentence) must not read as an endorsement of remote work. These four
+    phrasings previously all classified as REMOTE.
+    """
+    assert classify_remote_status(text) is expected
+
+
 def test_remote_and_onsite_in_unrelated_sentences_favors_remote():
     """When a posting mentions both "remote" and "onsite" in unrelated
     sentences, with no hybrid or split-schedule cue, remote is checked
