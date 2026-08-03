@@ -1,6 +1,6 @@
 from sqlmodel import select
 
-from app.security.audit_log import AuditLogger, EventType
+from app.security.audit_log import AuditLogger, EventType, _redact_value
 from app.tracker.db import create_engine_for, init_db, session_scope
 from app.tracker.models import AuditEvent
 from app.tracker.repository import JobRepository
@@ -92,6 +92,53 @@ def test_nested_payload_is_redacted_and_non_strings_survive(settings):
         assert payload["reviewer"] is None
         assert "jane@example.com" not in str(payload)
         assert "[EMAIL]" in payload["contacts"][0]["email"]
+
+
+# --- _redact_value: tuple and set payload values ---
+#
+# The recursion originally special-cased only str/list/dict; a tuple or set
+# value fell through to the final `return value` unchanged, so an email
+# nested in a tuple survived a redact pass verbatim. Fixed by adding tuple
+# and set branches that recurse element-wise, normalizing both to `list` on
+# the way out -- that matches what the JSON column actually persists (JSON
+# has no tuple/set type, so SQLAlchemy would coerce them to a list anyway),
+# and for `set` specifically, sorting first keeps output deterministic
+# since sets have no defined iteration order.
+
+
+def test_redact_value_handles_tuple_payload():
+    assert _redact_value((1, "jb@example.com")) == [1, "[EMAIL]"]
+
+
+def test_redact_value_handles_set_payload():
+    result = _redact_value({"jb@example.com", "ordinary text"})
+    assert isinstance(result, list)
+    assert "jb@example.com" not in result
+    assert "[EMAIL]" in result
+    assert "ordinary text" in result
+    assert len(result) == 2
+
+
+def test_redact_value_handles_tuple_nested_in_dict_nested_in_list():
+    payload = [{"contacts": ("jb@example.com", "ordinary text")}]
+    result = _redact_value(payload)
+    assert result == [{"contacts": ["[EMAIL]", "ordinary text"]}]
+
+
+def test_record_redacts_tuple_payload_value(settings):
+    # End-to-end: a tuple value passed into AuditLogger.record must come
+    # back redacted from the database, not just from the pure function.
+    engine = create_engine_for(settings)
+    init_db(engine)
+    with session_scope(engine) as session:
+        AuditLogger(JobRepository(session)).record(
+            EventType.MESSAGE_GENERATED,
+            contacts=("jb@example.com",),
+        )
+        event = session.exec(select(AuditEvent)).first()
+        assert event is not None
+        assert "jb@example.com" not in str(event.payload)
+        assert event.payload["contacts"] == ["[EMAIL]"]
 
 
 def test_record_never_drops_an_event_even_with_ordinary_text_payload(settings):

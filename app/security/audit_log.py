@@ -25,13 +25,29 @@ class EventType(str, Enum):
 
 
 def _redact_value(value: Any) -> Any:
-    """Recurse through dicts/lists redacting string leaves; every other
-    type (int, float, bool, None, ...) is returned unchanged so payload
-    data the user needs to read back later survives intact."""
+    """Recurse through dicts/lists/tuples/sets redacting string leaves;
+    every other type (int, float, bool, None, ...) is returned unchanged so
+    payload data the user needs to read back later survives intact.
+
+    `tuple` and `set` are normalized to `list` on the way out rather than
+    preserved as-is: the JSON column they land in has no native tuple or
+    set type, so SQLAlchemy would silently coerce them to a list on
+    persistence anyway (a set would additionally lose its guaranteed
+    ordering). Redacting element-wise and returning a `list` makes the
+    in-memory value match what actually gets stored, instead of only
+    redacting a value that then gets re-shaped by the ORM after the fact.
+    `set` has no defined iteration order, so its elements are sorted (by
+    their string form, since set members here are always JSON-compatible
+    scalars) before redaction to keep output deterministic.
+    """
     if isinstance(value, str):
         return redact(value)
     if isinstance(value, list):
         return [_redact_value(item) for item in value]
+    if isinstance(value, tuple):
+        return [_redact_value(item) for item in value]
+    if isinstance(value, set):
+        return [_redact_value(item) for item in sorted(value, key=str)]
     if isinstance(value, dict):
         return {key: _redact_value(item) for key, item in value.items()}
     return value
