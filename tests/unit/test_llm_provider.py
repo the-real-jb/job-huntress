@@ -1,4 +1,5 @@
 import pytest
+from anthropic.types import TextBlock
 from pydantic import BaseModel
 
 from app.config.settings import Settings
@@ -161,3 +162,54 @@ def test_complete_structured_propagates_llm_unavailable_from_complete_text():
     provider.complete_text = _raise  # type: ignore[method-assign]
     with pytest.raises(LLMUnavailable):
         provider.complete_structured("prompt", _Choice)
+
+
+# --- max_tokens truncation (complete_text itself, not the fake override) ---
+#
+# claude-sonnet-5 runs adaptive thinking by default, and max_tokens caps
+# thinking *plus* response text combined. When thinking eats most of the
+# budget, stop_reason comes back "max_tokens" with whatever text escaped
+# before the cutoff -- text_blocks is non-empty, but the answer is cut off
+# mid-sentence. These exercise the real `complete_text` method (not an
+# override) against a fake `_client.messages.create`, so the stop_reason
+# branch itself is under test, not a stand-in for it. No network call:
+# `AnthropicProvider.__init__` only stores a key and constructs an SDK
+# client object, which does not make a request on its own.
+
+
+class _FakeAnthropicMessage:
+    def __init__(self, content: list[TextBlock], stop_reason: str) -> None:
+        self.content = content
+        self.stop_reason = stop_reason
+
+
+class _FakeAnthropicMessagesResource:
+    def __init__(self, response: _FakeAnthropicMessage) -> None:
+        self._response = response
+
+    def create(self, **kwargs: object) -> _FakeAnthropicMessage:
+        return self._response
+
+
+class _FakeAnthropicClient:
+    def __init__(self, response: _FakeAnthropicMessage) -> None:
+        self.messages = _FakeAnthropicMessagesResource(response)
+
+
+def test_complete_text_raises_on_max_tokens_truncation_with_partial_text():
+    provider = AnthropicProvider(api_key="sk-test")
+    partial = TextBlock(text="This draft got cut off mid-sen", type="text")
+    provider._client = _FakeAnthropicClient(  # type: ignore[attr-defined]
+        _FakeAnthropicMessage(content=[partial], stop_reason="max_tokens")
+    )
+    with pytest.raises(LLMUnavailable):
+        provider.complete_text("write a cover letter")
+
+
+def test_complete_text_returns_text_on_normal_end_turn():
+    provider = AnthropicProvider(api_key="sk-test")
+    full = TextBlock(text="This is a complete answer.", type="text")
+    provider._client = _FakeAnthropicClient(  # type: ignore[attr-defined]
+        _FakeAnthropicMessage(content=[full], stop_reason="end_turn")
+    )
+    assert provider.complete_text("write a cover letter") == "This is a complete answer."

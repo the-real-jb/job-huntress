@@ -110,7 +110,14 @@ class AnthropicProvider:
         try:
             response = self._client.messages.create(
                 model=self._model,
-                max_tokens=1024,
+                # claude-sonnet-5 runs adaptive thinking by default (see the
+                # comment below), and max_tokens caps thinking *plus*
+                # response text combined -- a tight budget lets thinking
+                # eat the whole allowance and truncate the answer. Per the
+                # claude-api skill's non-streaming default ("~16000 -- keeps
+                # responses under SDK HTTP timeouts"), not a number picked
+                # ad hoc.
+                max_tokens=16000,
                 messages=[{"role": "user", "content": prompt}],
             )
         except Exception as exc:
@@ -132,6 +139,17 @@ class AnthropicProvider:
         # empty completion with no indication anything went wrong.
         # Collect every text block instead of assuming a position.
         text_blocks = [block.text for block in response.content if isinstance(block, TextBlock)]
+
+        # A non-empty text_blocks list is not the same thing as a complete
+        # answer: stop_reason "max_tokens" means the response was cut off
+        # mid-sentence, whether or not any text escaped before the cap
+        # hit. Returning that partial text as a normal success would hand
+        # a caller (e.g. a cover-letter draft) plausible-looking prose
+        # that just stops -- worse than the template fallback they'd get
+        # from a clean LLMUnavailable.
+        if response.stop_reason == "max_tokens":
+            raise LLMUnavailable("Anthropic response was truncated at max_tokens")
+
         if not text_blocks:
             raise LLMUnavailable("Anthropic response contained no text content")
         return "".join(text_blocks)
@@ -168,7 +186,16 @@ class OpenAIProvider:
 
         if not response.choices:
             raise LLMUnavailable("OpenAI returned no choices")
-        content = response.choices[0].message.content
+        choice = response.choices[0]
+
+        # Symmetric with AnthropicProvider's max_tokens check: OpenAI's
+        # equivalent of a truncated response is finish_reason "length" --
+        # a non-empty but cut-off completion should not be handed to a
+        # caller as a successful draft.
+        if choice.finish_reason == "length":
+            raise LLMUnavailable("OpenAI response was truncated at the token limit")
+
+        content = choice.message.content
         if not content:
             raise LLMUnavailable("OpenAI response contained no text")
         return cast(str, content)
