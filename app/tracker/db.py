@@ -12,33 +12,52 @@ governs whatever (if anything) was added to the session directly, without
 going through a repository method that already committed it.
 """
 
+import sqlite3
 from collections.abc import Iterator
 from contextlib import contextmanager
-from pathlib import Path
+from functools import partial
 
-from sqlalchemy import Engine
-from sqlmodel import Session, SQLModel, create_engine, select
+from sqlalchemy import Engine, event
+from sqlmodel import Session, create_engine
 
 from app.config.settings import Settings
-from app.tracker.models import SchemaVersion
+from app.tracker.migrations import (
+    is_file_backed_sqlite_url,
+    prepare_sqlite_database_path,
+    upgrade_database,
+)
 
-CURRENT_SCHEMA_VERSION = 1
+
+def _configure_sqlite_connection(
+    dbapi_connection: object, _: object, *, file_backed: bool
+) -> None:
+    if isinstance(dbapi_connection, sqlite3.Connection):
+        cursor = dbapi_connection.cursor()
+        try:
+            cursor.execute("PRAGMA foreign_keys=ON")
+            if file_backed:
+                cursor.execute("PRAGMA journal_mode=WAL")
+                cursor.execute("PRAGMA busy_timeout=5000")
+                cursor.execute("PRAGMA synchronous=NORMAL")
+        finally:
+            cursor.close()
 
 
 def create_engine_for(settings: Settings) -> Engine:
     url = settings.database_url
-    if url.startswith("sqlite:///"):
-        db_path = Path(url.removeprefix("sqlite:///"))
-        db_path.parent.mkdir(parents=True, exist_ok=True)
-    return create_engine(url, echo=False)
+    prepare_sqlite_database_path(url)
+    engine = create_engine(url, echo=False)
+    if engine.dialect.name == "sqlite":
+        event.listen(
+            engine,
+            "connect",
+            partial(_configure_sqlite_connection, file_backed=is_file_backed_sqlite_url(url)),
+        )
+    return engine
 
 
 def init_db(engine: Engine) -> None:
-    SQLModel.metadata.create_all(engine)
-    with Session(engine) as session:
-        if session.exec(select(SchemaVersion)).first() is None:
-            session.add(SchemaVersion(id=1, version=CURRENT_SCHEMA_VERSION))
-            session.commit()
+    upgrade_database(engine)
 
 
 @contextmanager
