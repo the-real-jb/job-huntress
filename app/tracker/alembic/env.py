@@ -7,6 +7,7 @@ from sqlalchemy.engine import Connection, make_url
 from sqlmodel import SQLModel
 
 import app.tracker.models  # noqa: F401
+import app.tracker.recruiter_models  # noqa: F401
 from app.tracker.migrations import DatabaseConnectionError
 
 config = context.config
