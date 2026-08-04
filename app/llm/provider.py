@@ -31,7 +31,35 @@ T = TypeVar("T", bound=BaseModel)
 
 class LLMUnavailable(Exception):
     """Raised when no LLM is configured, or a provider call fails for any
-    reason (network, auth, refusal, malformed response)."""
+    reason (network, auth, refusal, malformed response).
+
+    Callers that only need to degrade gracefully can keep catching this
+    base class -- both subclasses below inherit from it, so no existing
+    `except LLMUnavailable` needs to change. Callers that want to log a
+    real failure while staying silent about the expected "no key
+    configured" case (see `app.documents.jd_parser` and
+    `app.documents.company_recon`) can distinguish the two subclasses
+    instead.
+    """
+
+
+class LLMNotConfigured(LLMUnavailable):
+    """No API key is configured for the selected provider.
+
+    Expected and silent: every enrichment caller must degrade without a
+    key, so this case is not worth logging -- it is the normal state for
+    anyone who has not set one up.
+    """
+
+
+class LLMFailed(LLMUnavailable):
+    """A configured LLM call failed: auth, network, refusal, truncation, or
+    a response that did not parse.
+
+    Unlike `LLMNotConfigured`, this means a user who *has* set up and is
+    presumably paying for a key got nothing back -- worth surfacing (e.g.
+    a WARNING log line), not silently swallowing.
+    """
 
 
 class LLMProvider(Protocol):
@@ -48,10 +76,10 @@ class NullProvider:
     """
 
     def complete_text(self, prompt: str) -> str:
-        raise LLMUnavailable("No LLM provider configured")
+        raise LLMNotConfigured("No LLM provider configured")
 
     def complete_structured(self, prompt: str, schema: type[T]) -> T:
-        raise LLMUnavailable("No LLM provider configured")
+        raise LLMNotConfigured("No LLM provider configured")
 
 
 def _build_structured_instruction(prompt: str, schema: type[BaseModel]) -> str:
@@ -94,7 +122,7 @@ def _parse_structured_response(raw: str, schema: type[T]) -> T:
     try:
         return schema.model_validate_json(cleaned)
     except Exception as exc:
-        raise LLMUnavailable(f"Could not parse structured response: {exc}") from exc
+        raise LLMFailed(f"Could not parse structured response: {exc}") from exc
 
 
 class AnthropicProvider:
@@ -121,7 +149,7 @@ class AnthropicProvider:
                 messages=[{"role": "user", "content": prompt}],
             )
         except Exception as exc:
-            raise LLMUnavailable(str(exc)) from exc
+            raise LLMFailed(str(exc)) from exc
 
         # Claude's safety classifiers can decline a request outright: a
         # normal HTTP 200 comes back with stop_reason "refusal" and an
@@ -129,7 +157,7 @@ class AnthropicProvider:
         # rather than falling through to the "no text content" branch
         # below with a less specific message.
         if response.stop_reason == "refusal":
-            raise LLMUnavailable("Anthropic declined the request (refusal)")
+            raise LLMFailed("Anthropic declined the request (refusal)")
 
         # claude-sonnet-5 runs adaptive thinking by default, so the
         # response commonly carries a `thinking` block before the `text`
@@ -148,10 +176,10 @@ class AnthropicProvider:
         # that just stops -- worse than the template fallback they'd get
         # from a clean LLMUnavailable.
         if response.stop_reason == "max_tokens":
-            raise LLMUnavailable("Anthropic response was truncated at max_tokens")
+            raise LLMFailed("Anthropic response was truncated at max_tokens")
 
         if not text_blocks:
-            raise LLMUnavailable("Anthropic response contained no text content")
+            raise LLMFailed("Anthropic response contained no text content")
         return "".join(text_blocks)
 
     def complete_structured(self, prompt: str, schema: type[T]) -> T:
@@ -182,10 +210,10 @@ class OpenAIProvider:
                 messages=[{"role": "user", "content": prompt}],
             )
         except Exception as exc:
-            raise LLMUnavailable(str(exc)) from exc
+            raise LLMFailed(str(exc)) from exc
 
         if not response.choices:
-            raise LLMUnavailable("OpenAI returned no choices")
+            raise LLMFailed("OpenAI returned no choices")
         choice = response.choices[0]
 
         # Symmetric with AnthropicProvider's max_tokens check: OpenAI's
@@ -193,11 +221,11 @@ class OpenAIProvider:
         # a non-empty but cut-off completion should not be handed to a
         # caller as a successful draft.
         if choice.finish_reason == "length":
-            raise LLMUnavailable("OpenAI response was truncated at the token limit")
+            raise LLMFailed("OpenAI response was truncated at the token limit")
 
         content = choice.message.content
         if not content:
-            raise LLMUnavailable("OpenAI response contained no text")
+            raise LLMFailed("OpenAI response contained no text")
         return cast(str, content)
 
     def complete_structured(self, prompt: str, schema: type[T]) -> T:

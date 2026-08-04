@@ -311,6 +311,15 @@ def configure_sqlite_connection(connection: sqlite3.Connection, *, file_backed: 
 
 def _alembic_config() -> Config:
     config = Config(str(REPO_ROOT / "alembic.ini"))
+    # alembic.ini's own `script_location = app/tracker/alembic` is resolved by
+    # Alembic against the process's current working directory, not against
+    # the .ini file's location -- so invoking the CLI from anywhere other
+    # than the repo root (a perfectly normal thing to do) makes Alembic look
+    # for a nonexistent `<cwd>/app/tracker/alembic` and raise `CommandError`.
+    # Setting it here, anchored to `REPO_ROOT`, makes it immune to both the
+    # caller's cwd and any future drift between the .ini file and this
+    # module's idea of where the repo root is.
+    config.set_main_option("script_location", str(REPO_ROOT / "app" / "tracker" / "alembic"))
     # Runtime migrations use Config.attributes["connection"], never a secret URL.
     config.set_main_option("sqlalchemy.url", "sqlite://")
     return config
@@ -422,11 +431,34 @@ def _unlink_reserved_backup(directory_fd: int, name: str, identity: FileIdentity
         os.unlink(name, dir_fd=directory_fd)
 
 
-def _backup_sqlite_database(connection: Connection) -> None:
-    """Create a collision-safe private backup while the migration lock is held."""
-    source_path = _sqlite_database_path(connection.engine)
-    if source_path is None:
-        return
+def _backup_sqlite_database(
+    connection: Connection, prepared: PreparedSQLitePath | None = None
+) -> None:
+    """Create a collision-safe private backup while the migration lock is held.
+
+    `prepared` -- when the caller has one (see `upgrade_database`) -- is the
+    already-validated `PreparedSQLitePath` captured by
+    `prepare_sqlite_database_path` at engine-creation time, whose
+    `database_path` has already had its parent resolved once
+    (`.parent.resolve()`, the same normalization `prepare_sqlite_database_path`
+    itself documents accepting: macOS's `/var -> /private/var`, or a data
+    directory a user has deliberately symlinked onto another volume).
+
+    Re-deriving the path from `connection.engine.url` instead (the previous
+    behavior, still used as a fallback when no `prepared` is available) skips
+    that resolution, so `_open_data_directory`'s O_NOFOLLOW component walk
+    trips on the ancestor symlink itself -- a legacy database sitting under a
+    symlinked data directory could never be adopted, even though
+    `prepare_sqlite_database_path` explicitly supports that layout for every
+    other code path.
+    """
+    source_path: Path | None
+    if prepared is not None:
+        source_path = prepared.database_path
+    else:
+        source_path = _sqlite_database_path(connection.engine)
+        if source_path is None:
+            return
     driver_connection = connection.connection.driver_connection
     if not isinstance(driver_connection, sqlite3.Connection):
         raise DatabaseConnectionError("SQLite connection is unavailable")
@@ -486,12 +518,32 @@ def _release_exclusive_locking(connection: Connection) -> None:
     connection.commit()
 
 
-def upgrade_database(engine: Engine, revision: str = "head") -> None:
-    """Upgrade SQLite, adopting only the locked and exact historical schema."""
+def upgrade_database(
+    engine: Engine, revision: str = "head", prepared_path: PreparedSQLitePath | None = None
+) -> None:
+    """Upgrade SQLite, adopting only the locked and exact historical schema.
+
+    `prepared_path` lets a caller thread through the `PreparedSQLitePath`
+    `create_engine_for` already computed and validated for this engine, so
+    `_backup_sqlite_database` can reuse its correctly-resolved
+    `database_path` during legacy adoption instead of re-deriving one from
+    the raw engine URL (see that function's docstring). When omitted, this
+    falls back to whatever `create_engine_for` stashed on the engine itself
+    (`engine._prepared_sqlite_path`) -- set for every engine it builds -- so
+    existing callers that only ever pass `engine` still get the fix for
+    free. Only an engine built by hand (e.g. `sqlalchemy.create_engine`
+    directly, bypassing `create_engine_for`) falls all the way back to the
+    legacy re-derivation.
+    """
     # Phase 1 supports SQLite only. Reject another real dialect before reflection so
     # backend-specific inspection and all schema mutation remain unreachable.
     if engine.dialect.name != "sqlite":
         raise LegacyAdoptionUnsupported("database migrations are supported only for SQLite")
+
+    if prepared_path is None:
+        prepared_path = cast(
+            "PreparedSQLitePath | None", getattr(engine, "_prepared_sqlite_path", None)
+        )
 
     config = _alembic_config()
     with engine.connect() as connection:
@@ -523,7 +575,7 @@ def upgrade_database(engine: Engine, revision: str = "head") -> None:
             # End the read transaction while retaining SQLite's EXCLUSIVE locking mode.
             # No other connection can enter before the backup and migration transaction.
             connection.commit()
-            _backup_sqlite_database(connection)
+            _backup_sqlite_database(connection, prepared_path)
             connection.exec_driver_sql("BEGIN EXCLUSIVE")
             config.attributes["connection"] = connection
             command.stamp(config, LEGACY_BASELINE_REVISION)

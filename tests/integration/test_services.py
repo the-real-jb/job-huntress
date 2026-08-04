@@ -110,6 +110,23 @@ def test_generate_packet_writes_a_file_and_records_the_path(repo, tmp_path):
     assert "Fit Score" in path.read_text()
 
 
+def test_generate_packet_enrich_degrades_to_a_note_through_the_full_service_layer(repo, tmp_path):
+    """`generate_packet(..., enrich=True)` is the service-layer half of the
+    CLI's `packet --enrich` wiring (item 4 of the fix wave). End to end,
+    with `NullProvider` (no API key) and no résumé file configured, it must
+    still write an ordinary packet -- no exception -- with a note
+    explaining why enrichment did not run."""
+    lead = import_and_score(
+        RawSource(source="manual", raw_text=POSTING), repo, NullProvider(), load_rules()
+    )
+
+    path = generate_packet(lead.id, repo, NullProvider(), tmp_path, enrich=True)
+
+    text = path.read_text()
+    assert "## Enrichment" in text
+    assert "Enrichment unavailable" in text
+
+
 def test_full_loop_runs_without_an_llm(repo, tmp_path):
     lead = import_and_score(
         RawSource(source="manual", raw_text=POSTING), repo, NullProvider(), load_rules()

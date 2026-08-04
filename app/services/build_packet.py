@@ -140,6 +140,8 @@ def generate_packet(
     provider: LLMProvider,
     output_dir: Path,
     include_cover_letter: bool = False,
+    enrich: bool = False,
+    resume_path: Path | None = None,
 ) -> Path:
     lead = repo.get(job_id)
     if lead is None:
@@ -182,6 +184,8 @@ def generate_packet(
         red_flags=flags,
         provider=provider,
         include_cover_letter=include_cover_letter,
+        enrich=enrich,
+        resume_path=resume_path,
     )
     # Export into a per-lead subdirectory: `packet_filename` slugs
     # `job.company` (always None, per `app.parsing.job_parser`) and

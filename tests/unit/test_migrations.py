@@ -136,7 +136,7 @@ def test_backup_failure_aborts_before_stamp(
     create_exact_legacy_schema(engine)
     monkeypatch.setattr(
         "app.tracker.migrations._backup_sqlite_database",
-        lambda _: (_ for _ in ()).throw(OSError("disk full")),
+        lambda _connection, _prepared=None: (_ for _ in ()).throw(OSError("disk full")),
     )
 
     with pytest.raises(OSError, match="disk full"):
@@ -206,6 +206,84 @@ def test_file_backed_sqlite_self_heals_broad_permissions_on_preexisting_paths(
     os.chmod(database, 0o644)
     create_engine_for(settings)
     assert stat.S_IMODE(database.stat().st_mode) == 0o600
+
+
+def test_alembic_config_script_location_is_independent_of_cwd(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """`alembic.ini`'s own `script_location = app/tracker/alembic` is a path
+    relative to the process's *current working directory*, not to the .ini
+    file itself -- Alembic resolves it that way regardless of what directory
+    `Config(str(REPO_ROOT / "alembic.ini"))` was constructed with. Running
+    the CLI from anywhere other than the repo root (a normal thing to do)
+    used to make Alembic look for a nonexistent `<cwd>/app/tracker/alembic`
+    and raise `CommandError`. `_alembic_config` must set the option
+    programmatically, anchored to `REPO_ROOT`, so it no longer depends on
+    the caller's cwd at all.
+    """
+    monkeypatch.chdir(tmp_path)
+
+    config = migrations._alembic_config()
+
+    assert config.get_main_option("script_location") == str(
+        migrations.REPO_ROOT / "app" / "tracker" / "alembic"
+    )
+
+
+def test_upgrade_database_succeeds_when_invoked_outside_the_repo_root(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """End-to-end reproduction of the CLI regression verified from `/tmp`:
+    `python -m app ingest ...` died with `alembic.util.exc.CommandError:
+    Path doesn't exist: app/tracker/alembic` whenever the CLI was invoked
+    from outside the repo root, because Alembic resolved the .ini file's
+    relative `script_location` against the process cwd. This test changes
+    the cwd the same way and drives the same `create_engine_for` +
+    `init_db`/`upgrade_database` path the CLI uses, entirely outside
+    `tmp_path`'s own directory tree assumptions about cwd.
+    """
+    outside_root = tmp_path / "outside-repo-root"
+    outside_root.mkdir()
+    monkeypatch.chdir(outside_root)
+    data_dir = outside_root / "data"
+    settings = Settings(
+        _env_file=None,
+        database_url=f"sqlite:///{data_dir}/cwd-independent.db",
+        data_dir=data_dir,
+    )
+
+    engine = create_engine_for(settings)
+    upgrade_database(engine)
+
+    assert "joblead" in inspect(engine).get_table_names()
+
+
+def test_running_a_migration_does_not_disable_preexisting_application_loggers(
+    settings: Settings,
+) -> None:
+    """`app/tracker/alembic/env.py` calls `logging.config.fileConfig` on
+    every `upgrade_database` invocation (i.e. essentially every CLI run).
+    `fileConfig`'s default `disable_existing_loggers=True` sets
+    `.disabled = True` on every logger that already exists at that moment
+    and is not itself named in `alembic.ini`'s `[loggers]` section (only
+    `root`, `sqlalchemy`, `alembic` are) -- permanently, since nothing ever
+    resets `Logger.disabled` back. Every `logging.getLogger(__name__)` in
+    `app.documents` (jd_parser, company_recon, cover_letter_generator) is
+    created at import time, long before a migration ever runs, so without
+    `disable_existing_loggers=False` this silently defeats this project's
+    LLM-failure WARNING logging the moment the first migration runs in a
+    process -- which happens before enrichment ever gets a chance to log
+    anything.
+    """
+    import logging
+
+    victim_logger = logging.getLogger("app.documents.jd_parser")
+    victim_logger.disabled = False
+
+    engine = create_engine_for(settings)
+    upgrade_database(engine)
+
+    assert victim_logger.disabled is False
 
 
 def test_alembic_env_never_stores_or_exposes_percent_encoded_credentials(
@@ -325,9 +403,11 @@ def test_legacy_adoption_holds_exclusive_lock_through_backup_and_stamp(
             with pytest.raises(sqlite3.OperationalError, match="locked"):
                 competitor.execute(f"CREATE TABLE {table_name} (id INTEGER PRIMARY KEY)")
 
-    def guarded_backup(connection: Connection) -> None:
+    def guarded_backup(
+        connection: Connection, prepared: migrations.PreparedSQLitePath | None = None
+    ) -> None:
         assert_competing_schema_write_is_blocked("race_during_backup")
-        original_backup(connection)
+        original_backup(connection, prepared)
 
     def guarded_stamp(config: Config, revision: str) -> None:
         assert_competing_schema_write_is_blocked("race_during_stamp")
@@ -372,6 +452,42 @@ def test_file_backed_sqlite_accepts_legitimately_symlinked_data_directory(
     assert database.exists()
     assert stat.S_IMODE(real_directory.stat().st_mode) == 0o700
     assert stat.S_IMODE(database.stat().st_mode) == 0o600
+
+
+def test_legacy_adoption_backs_up_a_database_under_a_symlinked_data_directory(
+    tmp_path: Path,
+) -> None:
+    """The intersection `test_file_backed_sqlite_accepts_legitimately_symlinked_data_directory`
+    and `test_upgrade_database_adopts_and_backs_up_legacy_schema` each cover
+    half of: a *legacy* (pre-Alembic) database living under a *symlinked*
+    configured data directory (macOS's `/var -> /private/var`, or a user
+    symlinking `data/` onto another volume). `prepare_sqlite_database_path`
+    resolves the configured directory once up front specifically to support
+    this layout, but `_backup_sqlite_database` used to re-derive its own
+    unresolved path from the raw engine URL and trip its own O_NOFOLLOW
+    guard on the ancestor symlink -- the adoption backup (and therefore the
+    whole legacy adoption) failed with `DatabasePermissionsError: SQLite
+    data directory must not be a symlink`, even though this exact layout is
+    the one `prepare_sqlite_database_path`'s own comment names as supported.
+    """
+    real_directory = tmp_path / "real-data"
+    real_directory.mkdir(mode=0o700)
+    symlink_directory = tmp_path / "linked-data"
+    symlink_directory.symlink_to(real_directory, target_is_directory=True)
+    settings = Settings(
+        _env_file=None,
+        database_url=f"sqlite:///{symlink_directory}/legacy.db",
+        data_dir=symlink_directory,
+    )
+    engine = create_engine_for(settings)
+    create_exact_legacy_schema(engine)
+
+    upgrade_database(engine)
+
+    assert "alembic_version" in inspect(engine).get_table_names()
+    backups = list(real_directory.glob("legacy.db.pre-alembic-*.bak"))
+    assert len(backups) == 1
+    assert stat.S_IMODE(backups[0].stat().st_mode) == 0o600
 
 
 def test_file_backed_sqlite_rejects_symlink_database(tmp_path: Path) -> None:

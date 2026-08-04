@@ -20,13 +20,20 @@ research checklist.
 
 Same degradation pattern as `app.documents.jd_parser`: `LLMUnavailable`
 is caught and `None` is returned rather than propagated, since this is
-an enrichment step the core loop must not depend on.
+an enrichment step the core loop must not depend on. As in that module,
+`LLMNotConfigured` (no key -- expected, silent) is distinguished from
+`LLMFailed` (a configured key that failed outright), and only the latter
+is logged at WARNING.
 """
+
+import logging
 
 from pydantic import BaseModel, Field
 
 from app.documents.templates import TEMPLATE_ENV
-from app.llm.provider import LLMProvider, LLMUnavailable
+from app.llm.provider import LLMNotConfigured, LLMProvider, LLMUnavailable
+
+logger = logging.getLogger(__name__)
 
 
 class FinancialOutlook(BaseModel):
@@ -54,7 +61,7 @@ class CompanyHealthAssessment(BaseModel):
 
 
 class CompanyReconOutput(BaseModel):
-    mission_and_value_prop: str
+    mission_and_value_prop: str | None
     mission_and_value_prop_basis: str
     culture_and_environment: str
     culture_and_environment_basis: str
@@ -82,5 +89,8 @@ def run_company_recon(
 
     try:
         return provider.complete_structured(prompt, CompanyReconOutput)
-    except LLMUnavailable:
+    except LLMNotConfigured:
+        return None
+    except LLMUnavailable as exc:
+        logger.warning("Company recon unavailable: %s", exc)
         return None

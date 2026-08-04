@@ -1,7 +1,7 @@
 from pydantic import BaseModel
 
 from app.documents.company_recon import CompanyReconOutput
-from app.documents.enrichment_pipeline import generate_enriched_cover_letter
+from app.documents.enrichment_pipeline import EnrichmentResult, generate_enriched_cover_letter
 from app.documents.jd_parser import JDParserOutput
 from app.llm.provider import LLMProvider, LLMUnavailable, NullProvider
 
@@ -33,7 +33,7 @@ COMPANY_RECON = CompanyReconOutput(
 )
 
 
-def _generate_enriched_cover_letter(provider: LLMProvider) -> str | None:
+def _generate_enriched_cover_letter(provider: LLMProvider) -> EnrichmentResult | None:
     return generate_enriched_cover_letter(
         RAW_JOB_DESCRIPTION,
         COMPANY_NAME,
@@ -82,8 +82,24 @@ def test_pipeline_passes_each_stage_output_to_the_next_stage():
 
     result = _generate_enriched_cover_letter(provider)
 
-    assert result == "Tailored cover-letter draft"
+    assert result == EnrichmentResult(
+        cover_letter="Tailored cover-letter draft",
+        information_needed=COMPANY_RECON.information_needed,
+    )
     assert provider.stages == ["jd_parser", "company_recon", "cover_letter"]
+
+
+def test_pipeline_result_carries_the_research_checklist_forward():
+    """`information_needed` is `CompanyReconOutput`'s whole point (see its
+    module docstring): a checklist of what the candidate should verify
+    themselves rather than the model inventing it. The pipeline must not
+    let it fall out of scope along with the intermediate `CompanyReconOutput`."""
+    provider = PipelineProvider()
+
+    result = _generate_enriched_cover_letter(provider)
+
+    assert result is not None
+    assert result.information_needed == ["Verify the current product roadmap"]
 
 
 def test_pipeline_returns_none_with_no_api_key():

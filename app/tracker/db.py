@@ -84,6 +84,13 @@ def create_engine_for(settings: Settings) -> Engine:
             except Exception:
                 engine.dispose()
                 raise
+    # Stash the already-validated PreparedSQLitePath (or None, for a
+    # non-file-backed URL) on the engine itself so `upgrade_database` can
+    # thread it through to `_backup_sqlite_database` for legacy adoption
+    # without every caller of `init_db`/`upgrade_database` having to pass it
+    # explicitly. See `migrations._backup_sqlite_database`'s docstring for
+    # why re-deriving the path from the raw URL there is the bug this fixes.
+    engine._prepared_sqlite_path = prepared_path  # type: ignore[attr-defined]
     return engine
 
 

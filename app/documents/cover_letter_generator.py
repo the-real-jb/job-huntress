@@ -13,13 +13,17 @@ Nothing here sends anything: any returned string is a draft for a human to
 review and send manually.
 """
 
+import logging
+
 from app.documents.company_recon import CompanyReconOutput
 from app.documents.jd_parser import JDParserOutput
 from app.documents.templates import TEMPLATE_ENV
 from app.domain.job import ParsedJob
 from app.domain.variants import ResumeVariant
 from app.llm.prompts import cover_letter_prompt
-from app.llm.provider import LLMProvider, LLMUnavailable
+from app.llm.provider import LLMNotConfigured, LLMProvider, LLMUnavailable
+
+logger = logging.getLogger(__name__)
 
 
 def generate_cover_letter(
@@ -52,5 +56,8 @@ def generate_recon_cover_letter(
             COMPANY_RECON_JSON=company_recon.model_dump_json(indent=2)
         )
         return provider.complete_text(prompt).strip()
-    except LLMUnavailable:
+    except LLMNotConfigured:
+        return None
+    except LLMUnavailable as exc:
+        logger.warning("Recon-aware cover-letter generation unavailable: %s", exc)
         return None

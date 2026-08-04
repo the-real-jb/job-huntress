@@ -55,6 +55,7 @@ There is no model-name setting — the provider modules pick their own default m
 - **Scores role fit** based on location, compensation, skills (QA, AI/LLM, Fintech/Security).
 - **Recommends resume variants** best suited to the job requirements.
 - **Optionally drafts application materials** with an LLM (tailored summaries, positioning notes, recruiter messages) — only when an API key is configured; otherwise the packet still generates with the deterministic content and simply omits the LLM prose.
+- **Optionally enriches with company recon** (`packet --enrich`): a company-recon-aware cover letter plus a research checklist of things the LLM could not verify from training data and wants you to check yourself. Reads your résumé from `data/resumes/resume.json` — a gitignored, local-only file you create; it is never committed and no résumé ships with this repo. The LLM is instructed to request missing résumé/company information rather than invent it.
 - **Tracks applications** in a local SQLite database with statuses and follow-up dates.
 
 ## 💻 CLI Usage
@@ -77,6 +78,13 @@ python -m app packet --job-id <id>
 python -m app packet --job-id <id> --cover-letter
 # Prints: Wrote data/application_packets/<id>/<date>_<company-slug>_<role-slug>_application-packet.md
 #         Review it, then apply manually. This tool never submits applications.
+
+# Add --enrich for a company-recon-aware cover letter plus a "Research Checklist" of things
+# to verify yourself before applying. Requires an API key, the job's company name to be known,
+# and a résumé at data/resumes/resume.json (gitignored -- create it yourself; the LLM never
+# invents résumé content, only requests what it needs). With any of those missing, the packet
+# still generates normally, with a note explaining what did not run -- never an error.
+python -m app packet --job-id <id> --enrich
 
 # List stored jobs, optionally filtered by status and/or grade
 python -m app list

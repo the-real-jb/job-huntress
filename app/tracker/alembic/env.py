@@ -13,7 +13,19 @@ from app.tracker.migrations import DatabaseConnectionError
 config = context.config
 
 if config.config_file_name is not None:
-    fileConfig(config.config_file_name)
+    # `disable_existing_loggers` defaults to True, which -- because this
+    # runs on essentially every `upgrade_database` call, i.e. on nearly
+    # every CLI invocation -- would silently set `.disabled = True` on
+    # every logger already created anywhere in the process the moment
+    # migrations first run, permanently, for the rest of that process's
+    # lifetime (`Logger.disabled` is never reset back). `alembic.ini`'s own
+    # `[loggers]` section only names `root`, `sqlalchemy`, and `alembic`;
+    # every other logger in the application -- including every
+    # `logging.getLogger(__name__)` in `app.documents` that this project's
+    # LLM-failure WARNING logging (see `app.documents.jd_parser` et al.)
+    # depends on -- would otherwise go silently deaf on the very first
+    # migration, before enrichment ever runs.
+    fileConfig(config.config_file_name, disable_existing_loggers=False)
 
 target_metadata = SQLModel.metadata
 

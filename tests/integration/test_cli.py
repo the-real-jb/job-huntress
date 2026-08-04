@@ -1,3 +1,5 @@
+from pathlib import Path
+
 import pytest
 
 from app.cli import main
@@ -57,6 +59,31 @@ def test_packet_command_writes_a_file(tmp_path, monkeypatch, capsys):
     assert "application-packet.md" in capsys.readouterr().out
 
 
+def test_packet_enrich_degrades_to_a_note_with_no_api_key(tmp_path, monkeypatch, capsys):
+    """`packet --enrich` is the CLI wiring for the enrichment stream (item 4
+    of the fix wave): before this, `generate_enriched_cover_letter` was
+    reachable only from its own test. With no API key configured (the
+    default in this test module -- see `_no_llm_api_keys`), it must still
+    produce an ordinary packet plus a clear note -- never an error, never a
+    stack trace, exit code 0 -- the same no-key guarantee every other
+    command already makes.
+    """
+    monkeypatch.setenv("DATABASE_URL", f"sqlite:///{tmp_path}/cli.db")
+    monkeypatch.setenv("DATA_DIR", str(tmp_path))
+    main(["ingest", "--file", str(_write_posting(tmp_path))])
+    job_id = capsys.readouterr().out.split("Job ")[1].split()[0].strip(":")
+
+    code = main(["packet", "--job-id", job_id, "--enrich"])
+
+    captured = capsys.readouterr()
+    assert code == 0
+    assert "Traceback" not in captured.err
+    packet_path = captured.out.split("Wrote ")[1].splitlines()[0]
+    packet_text = Path(packet_path).read_text()
+    assert "## Enrichment" in packet_text
+    assert "Enrichment unavailable" in packet_text
+
+
 def test_unknown_job_id_returns_nonzero(tmp_path, monkeypatch):
     monkeypatch.setenv("DATABASE_URL", f"sqlite:///{tmp_path}/cli.db")
     monkeypatch.setenv("DATA_DIR", str(tmp_path))
@@ -93,6 +120,32 @@ def test_database_permissions_error_prints_actionable_message_not_a_traceback(
     assert code == 1
     assert "Traceback" not in err
     assert str(data_dir) in err
+
+
+def test_alembic_command_error_prints_actionable_message_not_a_traceback(
+    tmp_path, monkeypatch, capsys
+):
+    """An Alembic `CommandError` (e.g. the `script_location` regression
+    fixed alongside this test, or any other migration/config problem) must
+    surface as a clean, non-zero-exit CLI message, not a raw stack trace --
+    the same treatment `DatabasePermissionsError` already gets.
+    """
+    from alembic.util.exc import CommandError
+
+    monkeypatch.setenv("DATABASE_URL", f"sqlite:///{tmp_path}/cli.db")
+    monkeypatch.setenv("DATA_DIR", str(tmp_path))
+
+    def _boom(_engine):
+        raise CommandError("Path doesn't exist: app/tracker/alembic")
+
+    monkeypatch.setattr("app.cli.init_db", _boom)
+
+    code = main(["ingest", "--file", str(_write_posting(tmp_path))])
+
+    err = capsys.readouterr().err
+    assert code == 1
+    assert "Traceback" not in err
+    assert "Database migration failed" in err
 
 
 def test_followups_due_runs_with_no_applied_jobs(tmp_path, monkeypatch):
