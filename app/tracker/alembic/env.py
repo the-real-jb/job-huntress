@@ -2,28 +2,32 @@ import os
 from logging.config import fileConfig
 
 from alembic import context
-from sqlalchemy import engine_from_config, pool
-from sqlalchemy.engine import Connection
+from sqlalchemy import create_engine, pool
+from sqlalchemy.engine import Connection, make_url
 from sqlmodel import SQLModel
 
 import app.tracker.models  # noqa: F401
+from app.tracker.migrations import DatabaseConnectionError
 
 config = context.config
 
 if config.config_file_name is not None:
     fileConfig(config.config_file_name)
 
-database_url = os.getenv("ALEMBIC_DATABASE_URL")
-if database_url is not None:
-    config.set_main_option("sqlalchemy.url", database_url)
-
 target_metadata = SQLModel.metadata
+
+
+def _database_url() -> str:
+    database_url = os.getenv("ALEMBIC_DATABASE_URL") or config.get_main_option("sqlalchemy.url")
+    if database_url is None:
+        raise DatabaseConnectionError("Database URL is not configured")
+    return database_url
 
 
 def run_migrations_offline() -> None:
     """Run migrations without a database connection for Alembic tooling."""
     context.configure(
-        url=config.get_main_option("sqlalchemy.url"),
+        url=make_url(_database_url()),
         target_metadata=target_metadata,
         literal_binds=True,
         dialect_opts={"paramstyle": "named"},
@@ -50,13 +54,16 @@ def run_migrations_online() -> None:
         _run_migrations(supplied_connection)
         return
 
-    connectable = engine_from_config(
-        config.get_section(config.config_ini_section, {}),
-        prefix="sqlalchemy.",
-        poolclass=pool.NullPool,
-    )
-    with connectable.connect() as connection:
+    try:
+        connectable = create_engine(make_url(_database_url()), poolclass=pool.NullPool)
+        connection = connectable.connect()
+    except Exception:
+        raise DatabaseConnectionError("Database connection failed") from None
+    try:
         _run_migrations(connection)
+    finally:
+        connection.close()
+        connectable.dispose()
 
 
 if context.is_offline_mode():

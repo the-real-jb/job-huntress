@@ -22,9 +22,11 @@ from sqlmodel import Session, create_engine
 
 from app.config.settings import Settings
 from app.tracker.migrations import (
+    configure_sqlite_connection,
     is_file_backed_sqlite_url,
     prepare_sqlite_database_path,
     upgrade_database,
+    verify_sqlite_database_identity,
 )
 
 
@@ -32,20 +34,12 @@ def _configure_sqlite_connection(
     dbapi_connection: object, _: object, *, file_backed: bool
 ) -> None:
     if isinstance(dbapi_connection, sqlite3.Connection):
-        cursor = dbapi_connection.cursor()
-        try:
-            cursor.execute("PRAGMA foreign_keys=ON")
-            if file_backed:
-                cursor.execute("PRAGMA journal_mode=WAL")
-                cursor.execute("PRAGMA busy_timeout=5000")
-                cursor.execute("PRAGMA synchronous=NORMAL")
-        finally:
-            cursor.close()
+        configure_sqlite_connection(dbapi_connection, file_backed=file_backed)
 
 
 def create_engine_for(settings: Settings) -> Engine:
     url = settings.database_url
-    prepare_sqlite_database_path(url)
+    expected_identity = prepare_sqlite_database_path(url)
     engine = create_engine(url, echo=False)
     if engine.dialect.name == "sqlite":
         event.listen(
@@ -53,6 +47,13 @@ def create_engine_for(settings: Settings) -> Engine:
             "connect",
             partial(_configure_sqlite_connection, file_backed=is_file_backed_sqlite_url(url)),
         )
+        if expected_identity is not None:
+            try:
+                with engine.connect():
+                    verify_sqlite_database_identity(url, expected_identity)
+            except Exception:
+                engine.dispose()
+                raise
     return engine
 
 

@@ -1,10 +1,12 @@
 """Safe Alembic upgrades and guarded adoption of the pre-Alembic SQLite schema."""
 
+import errno
 import json
 import os
 import sqlite3
 import stat
 import uuid
+from contextlib import suppress
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, TypeAlias, cast
@@ -12,7 +14,7 @@ from typing import Any, TypeAlias, cast
 from alembic import command
 from alembic.config import Config
 from sqlalchemy import Engine, create_engine, inspect
-from sqlalchemy.engine import Connection
+from sqlalchemy.engine import URL, Connection, make_url
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 LEGACY_BASELINE_REVISION = "0001_legacy_baseline"
@@ -20,6 +22,7 @@ LEGACY_TABLES = frozenset({"joblead", "applicationpacketrow", "auditevent", "sch
 JsonValue: TypeAlias = (
     str | int | float | bool | None | list["JsonValue"] | dict[str, "JsonValue"]
 )
+FileIdentity: TypeAlias = tuple[int, int]
 
 
 class UnknownLegacySchema(RuntimeError):
@@ -27,56 +30,210 @@ class UnknownLegacySchema(RuntimeError):
 
 
 class LegacyAdoptionUnsupported(RuntimeError):
-    """Legacy adoption was requested for a database type that cannot be safely copied."""
+    """The requested database dialect is outside the SQLite migration boundary."""
 
 
 class DatabasePermissionsError(RuntimeError):
-    """A SQLite path is accessible to users other than its owner."""
+    """A SQLite path is unsafe or accessible to users other than its owner."""
 
 
 class DatabaseIntegrityError(RuntimeError):
     """SQLite reports an integrity problem before a legacy adoption."""
 
 
+class DatabasePragmaError(RuntimeError):
+    """SQLite could not enforce a required connection-safety setting."""
+
+
+class DatabaseConnectionError(RuntimeError):
+    """A database connection failed without exposing its URL or credentials."""
+
+
+def _parsed_url(url: str) -> URL:
+    try:
+        return make_url(url)
+    except Exception:
+        raise DatabaseConnectionError("Database URL is invalid") from None
+
+
+def _file_backed_sqlite_path(url: str | URL) -> Path | None:
+    parsed = _parsed_url(url) if isinstance(url, str) else url
+    if parsed.get_backend_name() != "sqlite":
+        return None
+    database = parsed.database
+    if database is None or database in {"", ":memory:"}:
+        return None
+    if database.startswith("file::memory:") or parsed.query.get("mode") == "memory":
+        return None
+    return Path(database)
+
+
 def is_file_backed_sqlite_url(url: str) -> bool:
-    """Return whether a URL identifies a SQLite database file, rather than memory."""
-    return url.startswith("sqlite:///") and not url.endswith(":memory:")
+    """Return whether SQLAlchemy parses the URL as a file-backed SQLite database."""
+    return _file_backed_sqlite_path(url) is not None
 
 
 def _sqlite_database_path(engine: Engine) -> Path | None:
     if engine.dialect.name != "sqlite":
         return None
-    database = engine.url.database
-    if database is None or database == ":memory:":
-        return None
-    return Path(database)
+    return _file_backed_sqlite_path(engine.url)
 
 
-def _require_mode(path: Path, expected_mode: int, label: str) -> None:
-    if stat.S_IMODE(path.stat().st_mode) != expected_mode:
+def _safe_open_flags(*, directory: bool = False) -> int:
+    flags = os.O_RDONLY
+    if directory:
+        flags |= getattr(os, "O_DIRECTORY", 0)
+    flags |= getattr(os, "O_NOFOLLOW", 0)
+    return flags
+
+
+def _verify_descriptor(
+    descriptor: int, expected_mode: int, label: str, *, directory: bool
+) -> FileIdentity:
+    metadata = os.fstat(descriptor)
+    expected_type = stat.S_ISDIR if directory else stat.S_ISREG
+    if not expected_type(metadata.st_mode):
+        raise DatabasePermissionsError(f"SQLite {label} must not be a symlink or special file")
+    if stat.S_IMODE(metadata.st_mode) != expected_mode:
         raise DatabasePermissionsError(f"SQLite {label} permissions must be {expected_mode:04o}")
+    if hasattr(os, "getuid") and metadata.st_uid != os.getuid():
+        raise DatabasePermissionsError(f"SQLite {label} must be owned by the current user")
+    return metadata.st_dev, metadata.st_ino
 
 
-def prepare_sqlite_database_path(url: str) -> None:
-    """Create a private SQLite directory/database or reject an unsafe existing path."""
-    if not is_file_backed_sqlite_url(url):
-        return
-    database_path = Path(url.removeprefix("sqlite:///"))
-    data_dir = database_path.parent
-    if data_dir.exists():
-        _require_mode(data_dir, 0o700, "data directory")
-    else:
-        data_dir.mkdir(parents=True, mode=0o700)
-        _require_mode(data_dir, 0o700, "data directory")
-    if database_path.exists():
-        _require_mode(database_path, 0o600, "database")
-        return
-    file_descriptor = os.open(database_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+def _raise_if_symlink(name: str, *, directory_fd: int, label: str) -> None:
     try:
-        os.fchmod(file_descriptor, 0o600)
+        metadata = os.stat(name, dir_fd=directory_fd, follow_symlinks=False)
+    except FileNotFoundError:
+        return
+    if stat.S_ISLNK(metadata.st_mode):
+        raise DatabasePermissionsError(f"SQLite {label} must not be a symlink")
+
+
+def _open_data_directory(path: Path, *, create: bool) -> int:
+    """Open a directory by components without following symlinks."""
+    if path.is_absolute():
+        descriptor = os.open("/", _safe_open_flags(directory=True))
+        parts = path.parts[1:]
+    else:
+        descriptor = os.open(".", _safe_open_flags(directory=True))
+        parts = path.parts
+    try:
+        for position, part in enumerate(parts):
+            if part in {"", "."}:
+                continue
+            if part == "..":
+                raise DatabasePermissionsError("SQLite data directory cannot contain '..'")
+            is_final = position == len(parts) - 1
+            if create:
+                with suppress(FileExistsError):
+                    os.mkdir(part, 0o700, dir_fd=descriptor)
+            _raise_if_symlink(part, directory_fd=descriptor, label="data directory")
+            try:
+                next_descriptor = os.open(
+                    part, _safe_open_flags(directory=True), dir_fd=descriptor
+                )
+            except OSError as error:
+                if error.errno in {errno.ELOOP, errno.ENOTDIR}:
+                    raise DatabasePermissionsError(
+                        "SQLite data directory must not contain symlinks"
+                    ) from None
+                raise
+            os.close(descriptor)
+            descriptor = next_descriptor
+            if is_final:
+                _verify_descriptor(descriptor, 0o700, "data directory", directory=True)
+        if not parts:
+            _verify_descriptor(descriptor, 0o700, "data directory", directory=True)
+        return descriptor
+    except Exception:
+        os.close(descriptor)
+        raise
+
+
+def _open_database_file(directory_fd: int, name: str) -> tuple[int, FileIdentity]:
+    if name in {"", ".", ".."} or Path(name).name != name:
+        raise DatabasePermissionsError("SQLite database path is invalid")
+    _raise_if_symlink(name, directory_fd=directory_fd, label="database")
+    flags = os.O_RDWR | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        descriptor = os.open(name, flags, dir_fd=directory_fd)
+    except FileNotFoundError:
+        descriptor = os.open(
+            name,
+            flags | os.O_CREAT | os.O_EXCL,
+            0o600,
+            dir_fd=directory_fd,
+        )
+        os.fchmod(descriptor, 0o600)
+    except OSError as error:
+        if error.errno in {errno.ELOOP, errno.ENOTDIR}:
+            raise DatabasePermissionsError("SQLite database must not be a symlink") from None
+        raise
+    try:
+        identity = _verify_descriptor(descriptor, 0o600, "database", directory=False)
+        current = os.stat(name, dir_fd=directory_fd, follow_symlinks=False)
+        if (current.st_dev, current.st_ino) != identity:
+            raise DatabasePermissionsError("SQLite database path changed while it was opened")
+        return descriptor, identity
+    except Exception:
+        os.close(descriptor)
+        raise
+
+
+def prepare_sqlite_database_path(url: str) -> FileIdentity | None:
+    """Create private SQLite paths and return the opened database's stable identity."""
+    database_path = _file_backed_sqlite_path(url)
+    if database_path is None:
+        return None
+    directory_fd = _open_data_directory(database_path.parent, create=True)
+    try:
+        descriptor, identity = _open_database_file(directory_fd, database_path.name)
+        os.close(descriptor)
+        return identity
     finally:
-        os.close(file_descriptor)
-    _require_mode(database_path, 0o600, "database")
+        os.close(directory_fd)
+
+
+def verify_sqlite_database_identity(url: str, expected: FileIdentity | None) -> None:
+    """Reject a path replacement between secure preparation and SQLite's first open."""
+    database_path = _file_backed_sqlite_path(url)
+    if database_path is None or expected is None:
+        return
+    directory_fd = _open_data_directory(database_path.parent, create=False)
+    try:
+        descriptor, actual = _open_database_file(directory_fd, database_path.name)
+        os.close(descriptor)
+    finally:
+        os.close(directory_fd)
+    if actual != expected:
+        raise DatabasePermissionsError("SQLite database path changed before connection")
+
+
+def configure_sqlite_connection(connection: sqlite3.Connection, *, file_backed: bool) -> None:
+    """Apply and verify the required SQLite settings on one DB-API connection."""
+    cursor = connection.cursor()
+    try:
+        cursor.execute("PRAGMA foreign_keys=ON")
+        if file_backed:
+            journal_mode = cursor.execute("PRAGMA journal_mode=WAL").fetchone()
+            if journal_mode is None or str(journal_mode[0]).lower() != "wal":
+                raise DatabasePragmaError("SQLite journal mode must be WAL")
+            cursor.execute("PRAGMA busy_timeout=5000")
+            cursor.execute("PRAGMA synchronous=NORMAL")
+        if cursor.execute("PRAGMA foreign_keys").fetchone() != (1,):
+            raise DatabasePragmaError("SQLite foreign key enforcement could not be enabled")
+        if file_backed:
+            if cursor.execute("PRAGMA busy_timeout").fetchone() != (5000,):
+                raise DatabasePragmaError("SQLite busy timeout could not be configured")
+            if cursor.execute("PRAGMA synchronous").fetchone() != (1,):
+                raise DatabasePragmaError("SQLite synchronous mode could not be configured")
+    except DatabasePragmaError:
+        raise
+    except sqlite3.Error:
+        raise DatabasePragmaError("SQLite safety PRAGMA configuration failed") from None
+    finally:
+        cursor.close()
 
 
 def _alembic_config() -> Config:
@@ -103,78 +260,205 @@ def _normalize_reflection(value: Any) -> JsonValue:
     return str(value)
 
 
-def _schema_fingerprint(engine: Engine, tables: frozenset[str]) -> dict[str, JsonValue]:
-    inspector = inspect(engine)
-    raw = {
-        table: {
-            "columns": inspector.get_columns(table),
-            "pk": inspector.get_pk_constraint(table),
-            "indexes": inspector.get_indexes(table),
-            "uniques": inspector.get_unique_constraints(table),
-            "foreign_keys": inspector.get_foreign_keys(table),
+def _sqlite_schema_ddl(connection: Connection) -> list[dict[str, str | None]]:
+    rows = connection.exec_driver_sql(
+        "SELECT type, name, tbl_name, sql FROM sqlite_master "
+        "WHERE name NOT LIKE 'sqlite_%' AND name != 'alembic_version' "
+        "ORDER BY type, name"
+    ).mappings()
+    return [
+        {
+            "type": str(row["type"]),
+            "name": str(row["name"]),
+            "table": str(row["tbl_name"]),
+            "sql": " ".join(str(row["sql"]).split()) if row["sql"] is not None else None,
         }
-        for table in sorted(tables)
+        for row in rows
+    ]
+
+
+def _schema_fingerprint(
+    connection: Connection, tables: frozenset[str]
+) -> dict[str, JsonValue]:
+    inspector = inspect(connection)
+    raw: dict[str, Any] = {
+        "tables": {
+            table: {
+                "columns": inspector.get_columns(table),
+                "pk": inspector.get_pk_constraint(table),
+                "indexes": inspector.get_indexes(table),
+                "uniques": inspector.get_unique_constraints(table),
+                "checks": inspector.get_check_constraints(table),
+                "foreign_keys": inspector.get_foreign_keys(table),
+            }
+            for table in sorted(tables)
+        },
+        "sqlite_schema": _sqlite_schema_ddl(connection),
     }
     return cast(dict[str, JsonValue], _normalize_reflection(raw))
 
 
-def _verify_legacy_schema_fingerprint(engine: Engine) -> None:
+def _verify_legacy_schema_fingerprint(connection: Connection) -> None:
     baseline = create_engine("sqlite:///:memory:")
     try:
-        with baseline.begin() as connection:
-            _run_alembic(connection, LEGACY_BASELINE_REVISION)
-        expected = _schema_fingerprint(baseline, LEGACY_TABLES)
+        with baseline.begin() as baseline_connection:
+            _run_alembic(baseline_connection, LEGACY_BASELINE_REVISION)
+        with baseline.connect() as baseline_connection:
+            expected = _schema_fingerprint(baseline_connection, LEGACY_TABLES)
     finally:
         baseline.dispose()
-    actual = _schema_fingerprint(engine, LEGACY_TABLES)
+    actual = _schema_fingerprint(connection, LEGACY_TABLES)
     if actual != expected:
         raise UnknownLegacySchema("unversioned database does not match the legacy baseline")
 
 
-def _backup_sqlite_database(engine: Engine) -> None:
-    """Create a collision-safe private backup before stamping a legacy database."""
-    source_path = _sqlite_database_path(engine)
-    if source_path is None:
-        return
-    backup_name = (
+def _new_backup_name(source_path: Path) -> str:
+    return (
         f"{source_path.name}.pre-alembic-"
         f"{datetime.now(UTC).strftime('%Y%m%d%H%M%S%f')}-{uuid.uuid4().hex}.bak"
     )
-    backup_path = source_path.with_name(backup_name)
-    descriptor = os.open(backup_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+
+
+def _reserve_backup(directory_fd: int, name: str) -> tuple[int, FileIdentity]:
+    _raise_if_symlink(name, directory_fd=directory_fd, label="backup")
+    flags = os.O_RDWR | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        descriptor = os.open(name, flags, 0o600, dir_fd=directory_fd)
+    except FileExistsError:
+        _raise_if_symlink(name, directory_fd=directory_fd, label="backup")
+        raise
+    except OSError as error:
+        if error.errno == errno.ELOOP:
+            raise DatabasePermissionsError("SQLite backup must not be a symlink") from None
+        raise
     try:
         os.fchmod(descriptor, 0o600)
-    finally:
-        os.close(descriptor)
-    try:
-        _require_mode(backup_path, 0o600, "backup")
-        with sqlite3.connect(source_path) as source, sqlite3.connect(backup_path) as destination:
-            source.backup(destination)
+        identity = _verify_descriptor(descriptor, 0o600, "backup", directory=False)
+        return descriptor, identity
     except Exception:
-        backup_path.unlink(missing_ok=True)
+        os.close(descriptor)
         raise
 
 
+def _unlink_reserved_backup(directory_fd: int, name: str, identity: FileIdentity) -> None:
+    try:
+        current = os.stat(name, dir_fd=directory_fd, follow_symlinks=False)
+    except FileNotFoundError:
+        return
+    if stat.S_ISREG(current.st_mode) and (current.st_dev, current.st_ino) == identity:
+        os.unlink(name, dir_fd=directory_fd)
+
+
+def _backup_sqlite_database(connection: Connection) -> None:
+    """Create a collision-safe private backup while the migration lock is held."""
+    source_path = _sqlite_database_path(connection.engine)
+    if source_path is None:
+        return
+    driver_connection = connection.connection.driver_connection
+    if not isinstance(driver_connection, sqlite3.Connection):
+        raise DatabaseConnectionError("SQLite connection is unavailable")
+    directory_fd = _open_data_directory(source_path.parent, create=False)
+    backup_name = _new_backup_name(source_path)
+    descriptor: int | None = None
+    destination: sqlite3.Connection | None = None
+    identity: FileIdentity | None = None
+    try:
+        descriptor, identity = _reserve_backup(directory_fd, backup_name)
+        backup_path = source_path.with_name(backup_name)
+        destination = sqlite3.connect(backup_path)
+        configure_sqlite_connection(driver_connection, file_backed=True)
+        configure_sqlite_connection(destination, file_backed=True)
+        driver_connection.backup(destination)
+        destination.commit()
+        current = os.stat(backup_name, dir_fd=directory_fd, follow_symlinks=False)
+        descriptor_metadata = os.fstat(descriptor)
+        if (current.st_dev, current.st_ino) != identity or (
+            descriptor_metadata.st_dev,
+            descriptor_metadata.st_ino,
+        ) != identity:
+            raise DatabasePermissionsError("SQLite backup path changed while it was open")
+        _verify_descriptor(descriptor, 0o600, "backup", directory=False)
+    except Exception:
+        if identity is not None:
+            _unlink_reserved_backup(directory_fd, backup_name, identity)
+        raise
+    finally:
+        try:
+            if destination is not None:
+                destination.close()
+        finally:
+            try:
+                if descriptor is not None:
+                    os.close(descriptor)
+            finally:
+                os.close(directory_fd)
+
+
+def _set_exclusive_locking(connection: Connection) -> None:
+    mode = connection.exec_driver_sql("PRAGMA locking_mode=EXCLUSIVE").scalar_one()
+    if str(mode).lower() != "exclusive":
+        raise DatabasePragmaError("SQLite exclusive migration locking is unavailable")
+    connection.exec_driver_sql("BEGIN EXCLUSIVE")
+
+
+def _release_exclusive_locking(connection: Connection) -> None:
+    if connection.in_transaction():
+        connection.rollback()
+    connection.exec_driver_sql("PRAGMA locking_mode=NORMAL")
+    connection.commit()
+
+
 def upgrade_database(engine: Engine, revision: str = "head") -> None:
-    """Upgrade a new database, or safely adopt the exact historical SQLite schema."""
+    """Upgrade SQLite, adopting only the locked and exact historical schema."""
+    # Phase 1 supports SQLite only. Reject another real dialect before reflection so
+    # backend-specific inspection and all schema mutation remain unreachable.
+    if engine.dialect.name != "sqlite":
+        raise LegacyAdoptionUnsupported("database migrations are supported only for SQLite")
+
     config = _alembic_config()
-    tables = set(inspect(engine).get_table_names())
-    has_alembic_version = "alembic_version" in tables
-    unversioned = tables - {"alembic_version"}
-    needs_adoption = not has_alembic_version and unversioned == LEGACY_TABLES
-    if not has_alembic_version and unversioned and not needs_adoption:
-        raise UnknownLegacySchema("unversioned database contains unknown tables")
-    if needs_adoption:
-        if engine.dialect.name != "sqlite":
-            raise LegacyAdoptionUnsupported("legacy adoption is supported only for SQLite")
-        _verify_legacy_schema_fingerprint(engine)
-        with engine.connect() as connection:
+    with engine.connect() as connection:
+        tables = set(inspect(connection).get_table_names())
+        has_alembic_version = "alembic_version" in tables
+        unversioned = tables - {"alembic_version"}
+        needs_adoption = not has_alembic_version and unversioned == LEGACY_TABLES
+        if not has_alembic_version and unversioned and not needs_adoption:
+            raise UnknownLegacySchema("unversioned database contains unknown tables")
+
+        if not needs_adoption:
+            config.attributes["connection"] = connection
+            command.upgrade(config, revision)
+            connection.commit()
+            return
+
+        # The preliminary reflection only selects the adoption path. Re-check everything
+        # after the exclusive lock is acquired so no pre-lock observation is trusted.
+        connection.commit()
+        _set_exclusive_locking(connection)
+        try:
+            locked_tables = set(inspect(connection).get_table_names())
+            if locked_tables != LEGACY_TABLES:
+                raise UnknownLegacySchema("unversioned database changed before adoption lock")
+            _verify_legacy_schema_fingerprint(connection)
             result = connection.exec_driver_sql("PRAGMA integrity_check").scalar_one()
             if result != "ok":
                 raise DatabaseIntegrityError("SQLite integrity check failed")
-        _backup_sqlite_database(engine)
-    with engine.begin() as connection:
-        config.attributes["connection"] = connection
-        if needs_adoption:
+            # End the read transaction while retaining SQLite's EXCLUSIVE locking mode.
+            # No other connection can enter before the backup and migration transaction.
+            connection.commit()
+            _backup_sqlite_database(connection)
+            connection.exec_driver_sql("BEGIN EXCLUSIVE")
+            config.attributes["connection"] = connection
             command.stamp(config, LEGACY_BASELINE_REVISION)
-        command.upgrade(config, revision)
+            command.upgrade(config, revision)
+            connection.commit()
+        except Exception:
+            if connection.in_transaction():
+                connection.rollback()
+            raise
+        finally:
+            _release_exclusive_locking(connection)
+            # SQLite retains an EXCLUSIVE-mode file lock until the DB-API connection
+            # itself closes, even after switching back to NORMAL. Do not return that
+            # handle to SQLAlchemy's pool with the migration lock still attached.
+            if _sqlite_database_path(engine) is not None:
+                connection.invalidate()

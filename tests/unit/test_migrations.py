@@ -3,15 +3,21 @@ import os
 import sqlite3
 import stat
 from pathlib import Path
+from typing import cast
 
 import pytest
-from sqlalchemy import inspect, text
+from alembic import command
+from alembic.config import Config
+from sqlalchemy import Engine, create_mock_engine, inspect, text
+from sqlalchemy.engine import Connection
 from sqlalchemy.exc import IntegrityError
-from sqlmodel import Session, SQLModel, create_engine, select
+from sqlmodel import Session, SQLModel, select
 
 from app.config.settings import Settings
+from app.tracker import migrations
 from app.tracker.db import create_engine_for, init_db
 from app.tracker.migrations import (
+    DatabaseConnectionError,
     DatabasePermissionsError,
     LegacyAdoptionUnsupported,
     UnknownLegacySchema,
@@ -29,32 +35,6 @@ def create_exact_legacy_schema(engine: object) -> None:
     with Session(engine) as session:  # type: ignore[arg-type]
         session.add(SchemaVersion(id=1, version=1))
         session.commit()
-
-
-def reflect_legacy_schema_and_rows(engine: object) -> tuple[object, ...]:
-    inspector = inspect(engine)  # type: ignore[arg-type]
-    schema = tuple(
-        (
-            table,
-            tuple(
-                (column["name"], str(column["type"]), column["nullable"])
-                for column in inspector.get_columns(table)
-            ),
-            tuple(sorted(index["name"] for index in inspector.get_indexes(table))),
-            tuple(
-                sorted(
-                    foreign_key["name"] or "" for foreign_key in inspector.get_foreign_keys(table)
-                )
-            ),
-        )
-        for table in sorted(model.__tablename__ for model in LEGACY_MODELS)
-    )
-    with engine.connect() as connection:  # type: ignore[union-attr]
-        rows = tuple(
-            tuple(connection.execute(text(f"SELECT * FROM {table} ORDER BY id")).all())
-            for table in sorted(model.__tablename__ for model in LEGACY_MODELS)
-        )
-    return schema, rows
 
 
 def test_upgrade_database_builds_fresh_schema_and_seeds_schema_version(settings: Settings) -> None:
@@ -165,17 +145,19 @@ def test_backup_failure_aborts_before_stamp(
     assert "alembic_version" not in inspect(engine).get_table_names()
 
 
-def test_legacy_adoption_rejects_non_sqlite_engine(monkeypatch: pytest.MonkeyPatch) -> None:
-    engine = create_engine("sqlite:///:memory:")
-    create_exact_legacy_schema(engine)
-    before = reflect_legacy_schema_and_rows(engine)
-    monkeypatch.setattr(engine.dialect, "name", "postgresql")
+def test_legacy_adoption_rejects_non_sqlite_dialect_before_inspection() -> None:
+    """A SQLAlchemy mock engine supplies a real PostgreSQL dialect without a live server."""
+    emitted_sql: list[object] = []
+    mock_engine = create_mock_engine(
+        "postgresql://user:password@localhost/database",
+        lambda statement, *multiparams, **params: emitted_sql.append(statement),
+    )
+    engine = cast(Engine, mock_engine)
 
     with pytest.raises(LegacyAdoptionUnsupported):
         upgrade_database(engine)
 
-    assert "alembic_version" not in inspect(engine).get_table_names()
-    assert reflect_legacy_schema_and_rows(engine) == before
+    assert emitted_sql == []
 
 
 def test_file_backed_sqlite_enables_safety_pragmas_and_foreign_keys(settings: Settings) -> None:
@@ -219,3 +201,202 @@ def test_file_backed_sqlite_rejects_broad_permissions_and_creates_private_paths(
     os.chmod(database, 0o644)
     with pytest.raises(DatabasePermissionsError):
         create_engine_for(settings)
+
+
+def test_alembic_env_never_stores_or_exposes_percent_encoded_credentials(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    secret = "percent%25encoded-password"
+    database_url = f"postgresql://user:{secret}@localhost/database"
+    config = Config(str(Path(__file__).parents[2] / "alembic.ini"))
+    monkeypatch.setenv("ALEMBIC_DATABASE_URL", database_url)
+
+    with pytest.raises(DatabaseConnectionError) as caught:
+        command.current(config)
+
+    assert config.get_main_option("sqlalchemy.url") == "sqlite://"
+    assert secret not in str(caught.value)
+    assert database_url not in str(caught.value)
+
+
+def test_sqlite_pysqlite_file_url_gets_private_paths_and_safety_pragmas(tmp_path: Path) -> None:
+    data_dir = tmp_path / "driver-qualified"
+    settings = Settings(
+        _env_file=None,
+        database_url=f"sqlite+pysqlite:///{data_dir}/qualified.db",
+        data_dir=data_dir,
+    )
+
+    engine = create_engine_for(settings)
+    init_db(engine)
+
+    assert stat.S_IMODE(data_dir.stat().st_mode) == 0o700
+    assert stat.S_IMODE((data_dir / "qualified.db").stat().st_mode) == 0o600
+    with engine.connect() as connection:
+        assert connection.exec_driver_sql("PRAGMA foreign_keys").scalar_one() == 1
+        assert connection.exec_driver_sql("PRAGMA journal_mode").scalar_one() == "wal"
+        assert connection.exec_driver_sql("PRAGMA busy_timeout").scalar_one() == 5000
+        assert connection.exec_driver_sql("PRAGMA synchronous").scalar_one() == 1
+
+
+def test_backup_connections_use_the_shared_verified_pragma_configurator(
+    settings: Settings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    engine = create_engine_for(settings)
+    create_exact_legacy_schema(engine)
+    observed: list[tuple[int, str, int, int]] = []
+    configure = migrations.configure_sqlite_connection
+
+    def recording_configurator(connection: sqlite3.Connection, *, file_backed: bool) -> None:
+        configure(connection, file_backed=file_backed)
+        if file_backed:
+            observed.append(
+                (
+                    connection.execute("PRAGMA foreign_keys").fetchone()[0],
+                    connection.execute("PRAGMA journal_mode").fetchone()[0],
+                    connection.execute("PRAGMA busy_timeout").fetchone()[0],
+                    connection.execute("PRAGMA synchronous").fetchone()[0],
+                )
+            )
+
+    monkeypatch.setattr(migrations, "configure_sqlite_connection", recording_configurator)
+
+    upgrade_database(engine)
+
+    assert observed == [(1, "wal", 5000, 1), (1, "wal", 5000, 1)]
+
+
+@pytest.mark.parametrize(
+    "drift_sql",
+    [
+        "CREATE TRIGGER unexpected_trigger AFTER INSERT ON joblead BEGIN SELECT 1; END",
+        "CREATE VIEW unexpected_view AS SELECT id FROM joblead",
+    ],
+)
+def test_upgrade_rejects_extra_legacy_trigger_or_view(
+    settings: Settings, drift_sql: str
+) -> None:
+    engine = create_engine_for(settings)
+    create_exact_legacy_schema(engine)
+    with engine.begin() as connection:
+        connection.exec_driver_sql(drift_sql)
+
+    with pytest.raises(UnknownLegacySchema):
+        upgrade_database(engine)
+
+    assert "alembic_version" not in inspect(engine).get_table_names()
+
+
+def test_upgrade_rejects_legacy_check_constraint_ddl_drift(settings: Settings) -> None:
+    engine = create_engine_for(settings)
+    create_exact_legacy_schema(engine)
+    with engine.begin() as connection:
+        connection.exec_driver_sql("ALTER TABLE schemaversion RENAME TO old_schemaversion")
+        connection.exec_driver_sql(
+            "CREATE TABLE schemaversion ("
+            "id INTEGER NOT NULL, version INTEGER NOT NULL CHECK (version > 0), PRIMARY KEY (id))"
+        )
+        connection.exec_driver_sql(
+            "INSERT INTO schemaversion (id, version) SELECT id, version FROM old_schemaversion"
+        )
+        connection.exec_driver_sql("DROP TABLE old_schemaversion")
+
+    with pytest.raises(UnknownLegacySchema):
+        upgrade_database(engine)
+
+    assert "alembic_version" not in inspect(engine).get_table_names()
+
+
+def test_legacy_adoption_holds_exclusive_lock_through_backup_and_stamp(
+    settings: Settings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    engine = create_engine_for(settings)
+    create_exact_legacy_schema(engine)
+    database_path = settings.data_dir / "test.db"
+    original_backup = migrations._backup_sqlite_database
+    original_stamp = migrations.command.stamp
+
+    def assert_competing_schema_write_is_blocked(table_name: str) -> None:
+        with sqlite3.connect(database_path, timeout=0) as competitor:
+            competitor.execute("PRAGMA busy_timeout=0")
+            with pytest.raises(sqlite3.OperationalError, match="locked"):
+                competitor.execute(f"CREATE TABLE {table_name} (id INTEGER PRIMARY KEY)")
+
+    def guarded_backup(connection: Connection) -> None:
+        assert_competing_schema_write_is_blocked("race_during_backup")
+        original_backup(connection)
+
+    def guarded_stamp(config: Config, revision: str) -> None:
+        assert_competing_schema_write_is_blocked("race_during_stamp")
+        original_stamp(config, revision)
+
+    monkeypatch.setattr(migrations, "_backup_sqlite_database", guarded_backup)
+    monkeypatch.setattr(migrations.command, "stamp", guarded_stamp)
+
+    upgrade_database(engine)
+
+    with sqlite3.connect(database_path, timeout=0) as competitor:
+        competitor.execute("CREATE TABLE write_after_migration (id INTEGER PRIMARY KEY)")
+    assert "write_after_migration" in inspect(engine).get_table_names()
+    assert "race_during_backup" not in inspect(engine).get_table_names()
+    assert "race_during_stamp" not in inspect(engine).get_table_names()
+
+
+def test_file_backed_sqlite_rejects_symlink_data_directory(tmp_path: Path) -> None:
+    real_directory = tmp_path / "real-data"
+    real_directory.mkdir(mode=0o700)
+    symlink_directory = tmp_path / "linked-data"
+    symlink_directory.symlink_to(real_directory, target_is_directory=True)
+    settings = Settings(
+        _env_file=None,
+        database_url=f"sqlite:///{symlink_directory}/database.db",
+        data_dir=symlink_directory,
+    )
+
+    with pytest.raises(DatabasePermissionsError):
+        create_engine_for(settings)
+
+    assert not (real_directory / "database.db").exists()
+
+
+def test_file_backed_sqlite_rejects_symlink_database(tmp_path: Path) -> None:
+    data_dir = tmp_path / "data"
+    data_dir.mkdir(mode=0o700)
+    target = tmp_path / "target.db"
+    target.touch(mode=0o600)
+    database = data_dir / "database.db"
+    database.symlink_to(target)
+    settings = Settings(
+        _env_file=None,
+        database_url=f"sqlite:///{database}",
+        data_dir=data_dir,
+    )
+
+    with pytest.raises(DatabasePermissionsError):
+        create_engine_for(settings)
+
+
+def test_legacy_backup_rejects_symlink_destination_before_stamp(
+    settings: Settings, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    engine = create_engine_for(settings)
+    create_exact_legacy_schema(engine)
+    target = tmp_path / "backup-target"
+    target.write_text("unchanged")
+    backup_name = "test.db.pre-alembic-fixed.bak"
+    (settings.data_dir / backup_name).symlink_to(target)
+    monkeypatch.setattr(migrations, "_new_backup_name", lambda _: backup_name)
+
+    with pytest.raises(DatabasePermissionsError):
+        upgrade_database(engine)
+
+    assert target.read_text() == "unchanged"
+    assert "alembic_version" not in inspect(engine).get_table_names()
+
+
+def test_verified_sqlite_configurator_fails_closed_when_wal_is_unavailable() -> None:
+    with (
+        sqlite3.connect(":memory:") as connection,
+        pytest.raises(migrations.DatabasePragmaError, match="journal mode"),
+    ):
+        migrations.configure_sqlite_connection(connection, file_backed=True)
