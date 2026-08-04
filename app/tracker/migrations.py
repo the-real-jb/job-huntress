@@ -6,7 +6,9 @@ import os
 import sqlite3
 import stat
 import uuid
+from collections.abc import Callable
 from contextlib import suppress
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, TypeAlias, cast
@@ -23,6 +25,15 @@ JsonValue: TypeAlias = (
     str | int | float | bool | None | list["JsonValue"] | dict[str, "JsonValue"]
 )
 FileIdentity: TypeAlias = tuple[int, int]
+
+
+@dataclass(frozen=True)
+class PreparedSQLitePath:
+    """Stable identities captured before SQLAlchemy is allowed to open SQLite."""
+
+    database_path: Path
+    directory_identity: FileIdentity
+    database_identity: FileIdentity
 
 
 class UnknownLegacySchema(RuntimeError):
@@ -181,33 +192,72 @@ def _open_database_file(directory_fd: int, name: str) -> tuple[int, FileIdentity
         raise
 
 
-def prepare_sqlite_database_path(url: str) -> FileIdentity | None:
-    """Create private SQLite paths and return the opened database's stable identity."""
+def prepare_sqlite_database_path(url: str) -> PreparedSQLitePath | None:
+    """Create private SQLite paths and capture their stable identities."""
     database_path = _file_backed_sqlite_path(url)
     if database_path is None:
         return None
     directory_fd = _open_data_directory(database_path.parent, create=True)
     try:
+        directory_metadata = os.fstat(directory_fd)
+        directory_identity = (directory_metadata.st_dev, directory_metadata.st_ino)
         descriptor, identity = _open_database_file(directory_fd, database_path.name)
         os.close(descriptor)
-        return identity
+        return PreparedSQLitePath(database_path, directory_identity, identity)
     finally:
         os.close(directory_fd)
 
 
-def verify_sqlite_database_identity(url: str, expected: FileIdentity | None) -> None:
-    """Reject a path replacement between secure preparation and SQLite's first open."""
-    database_path = _file_backed_sqlite_path(url)
-    if database_path is None or expected is None:
-        return
-    directory_fd = _open_data_directory(database_path.parent, create=False)
+def _open_prepared_sqlite_path(prepared: PreparedSQLitePath) -> tuple[int, int]:
+    directory_fd = _open_data_directory(prepared.database_path.parent, create=False)
     try:
-        descriptor, actual = _open_database_file(directory_fd, database_path.name)
-        os.close(descriptor)
-    finally:
+        directory_metadata = os.fstat(directory_fd)
+        if (directory_metadata.st_dev, directory_metadata.st_ino) != prepared.directory_identity:
+            raise DatabasePermissionsError("SQLite data directory changed before connection")
+        descriptor, actual = _open_database_file(directory_fd, prepared.database_path.name)
+        if actual != prepared.database_identity:
+            os.close(descriptor)
+            raise DatabasePermissionsError("SQLite database path changed before connection")
+        return directory_fd, descriptor
+    except Exception:
         os.close(directory_fd)
-    if actual != expected:
-        raise DatabasePermissionsError("SQLite database path changed before connection")
+        raise
+
+
+def _revalidate_prepared_sqlite_path(prepared: PreparedSQLitePath) -> None:
+    directory_fd, descriptor = _open_prepared_sqlite_path(prepared)
+    try:
+        _verify_descriptor(descriptor, 0o600, "database", directory=False)
+    finally:
+        os.close(descriptor)
+        os.close(directory_fd)
+
+
+def create_sqlite_connection_creator(
+    url: str, prepared: PreparedSQLitePath
+) -> Callable[[], sqlite3.Connection]:
+    """Build a DB-API opener that validates identity before every pool connection."""
+    parsed = _parsed_url(url)
+    dialect = parsed.get_dialect()()
+    connect_args, connect_kwargs = dialect.create_connect_args(parsed)
+    dbapi_connect = cast(Callable[..., sqlite3.Connection], sqlite3.connect)
+
+    def connect() -> sqlite3.Connection:
+        directory_fd, descriptor = _open_prepared_sqlite_path(prepared)
+        connection: sqlite3.Connection | None = None
+        try:
+            connection = dbapi_connect(*connect_args, **connect_kwargs)
+            _revalidate_prepared_sqlite_path(prepared)
+            return connection
+        except Exception:
+            if connection is not None:
+                connection.close()
+            raise
+        finally:
+            os.close(descriptor)
+            os.close(directory_fd)
+
+    return connect
 
 
 def configure_sqlite_connection(connection: sqlite3.Connection, *, file_backed: bool) -> None:
@@ -364,12 +414,17 @@ def _backup_sqlite_database(connection: Connection) -> None:
     identity: FileIdentity | None = None
     try:
         descriptor, identity = _reserve_backup(directory_fd, backup_name)
-        backup_path = source_path.with_name(backup_name)
-        destination = sqlite3.connect(backup_path)
+        destination = sqlite3.connect(":memory:")
         configure_sqlite_connection(driver_connection, file_backed=True)
-        configure_sqlite_connection(destination, file_backed=True)
+        configure_sqlite_connection(destination, file_backed=False)
         driver_connection.backup(destination)
-        destination.commit()
+        serialized = destination.serialize()
+        os.ftruncate(descriptor, 0)
+        os.lseek(descriptor, 0, os.SEEK_SET)
+        written = 0
+        while written < len(serialized):
+            written += os.write(descriptor, serialized[written:])
+        os.fsync(descriptor)
         current = os.stat(backup_name, dir_fd=directory_fd, follow_symlinks=False)
         descriptor_metadata = os.fstat(descriptor)
         if (current.st_dev, current.st_ino) != identity or (

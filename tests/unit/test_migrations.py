@@ -244,26 +244,24 @@ def test_backup_connections_use_the_shared_verified_pragma_configurator(
 ) -> None:
     engine = create_engine_for(settings)
     create_exact_legacy_schema(engine)
-    observed: list[tuple[int, str, int, int]] = []
+    observed: list[tuple[bool, int, str]] = []
     configure = migrations.configure_sqlite_connection
 
     def recording_configurator(connection: sqlite3.Connection, *, file_backed: bool) -> None:
         configure(connection, file_backed=file_backed)
-        if file_backed:
-            observed.append(
-                (
-                    connection.execute("PRAGMA foreign_keys").fetchone()[0],
-                    connection.execute("PRAGMA journal_mode").fetchone()[0],
-                    connection.execute("PRAGMA busy_timeout").fetchone()[0],
-                    connection.execute("PRAGMA synchronous").fetchone()[0],
-                )
+        observed.append(
+            (
+                file_backed,
+                connection.execute("PRAGMA foreign_keys").fetchone()[0],
+                connection.execute("PRAGMA journal_mode").fetchone()[0],
             )
+        )
 
     monkeypatch.setattr(migrations, "configure_sqlite_connection", recording_configurator)
 
     upgrade_database(engine)
 
-    assert observed == [(1, "wal", 5000, 1), (1, "wal", 5000, 1)]
+    assert observed == [(True, 1, "wal"), (False, 1, "memory")]
 
 
 @pytest.mark.parametrize(
@@ -392,6 +390,119 @@ def test_legacy_backup_rejects_symlink_destination_before_stamp(
 
     assert target.read_text() == "unchanged"
     assert "alembic_version" not in inspect(engine).get_table_names()
+
+
+def test_legacy_backup_target_swap_never_writes_substituted_file(
+    settings: Settings, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    engine = create_engine_for(settings)
+    create_exact_legacy_schema(engine)
+    target = tmp_path / "substituted-backup-target.db"
+    with sqlite3.connect(target) as target_connection:
+        target_connection.execute("CREATE TABLE sentinel (value TEXT NOT NULL)")
+        target_connection.execute("INSERT INTO sentinel VALUES ('unchanged')")
+    os.chmod(target, 0o600)
+    target_before = target.read_bytes()
+    original_reserve = migrations._reserve_backup
+
+    def swap_after_reserve(directory_fd: int, name: str) -> tuple[int, tuple[int, int]]:
+        descriptor, identity = original_reserve(directory_fd, name)
+        os.unlink(name, dir_fd=directory_fd)
+        os.symlink(target, name, dir_fd=directory_fd)
+        return descriptor, identity
+
+    monkeypatch.setattr(migrations, "_reserve_backup", swap_after_reserve)
+
+    with pytest.raises(DatabasePermissionsError):
+        upgrade_database(engine)
+
+    assert target.read_bytes() == target_before
+    with sqlite3.connect(target) as target_connection:
+        assert target_connection.execute("SELECT value FROM sentinel").fetchone() == (
+            "unchanged",
+        )
+    assert "alembic_version" not in inspect(engine).get_table_names()
+
+
+def test_primary_database_target_swap_before_first_open_never_writes_target(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    data_dir = tmp_path / "primary-swap"
+    database = data_dir / "primary.db"
+    target = tmp_path / "substituted-primary-target.db"
+    with sqlite3.connect(target) as target_connection:
+        target_connection.execute("CREATE TABLE sentinel (value TEXT NOT NULL)")
+        target_connection.execute("INSERT INTO sentinel VALUES ('unchanged')")
+    os.chmod(target, 0o600)
+    target_before = target.read_bytes()
+    real_connect = sqlite3.connect
+    swapped = False
+
+    def connect_after_swap(
+        database_argument: str | Path, *args: object, **kwargs: object
+    ) -> sqlite3.Connection:
+        nonlocal swapped
+        if Path(database_argument) == database and not swapped:
+            database.unlink()
+            database.symlink_to(target)
+            swapped = True
+        return real_connect(database_argument, *args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(sqlite3, "connect", connect_after_swap)
+    monkeypatch.setattr(sqlite3.dbapi2, "connect", connect_after_swap)
+    settings = Settings(
+        _env_file=None,
+        database_url=f"sqlite+pysqlite:///{database}",
+        data_dir=data_dir,
+    )
+
+    with pytest.raises(DatabasePermissionsError):
+        create_engine_for(settings)
+
+    assert target.read_bytes() == target_before
+    with sqlite3.connect(target) as target_connection:
+        assert target_connection.execute("SELECT value FROM sentinel").fetchone() == (
+            "unchanged",
+        )
+
+
+def test_every_primary_connection_revalidates_identity_before_pragmas_and_writes(
+    tmp_path: Path,
+) -> None:
+    data_dir = tmp_path / "connection-swap"
+    database = data_dir / "primary.db"
+    detached_database = data_dir / "detached-primary.db"
+    target = tmp_path / "later-substituted-target.db"
+    with sqlite3.connect(target) as target_connection:
+        target_connection.execute("CREATE TABLE sentinel (value TEXT NOT NULL)")
+        target_connection.execute("INSERT INTO sentinel VALUES ('unchanged')")
+    os.chmod(target, 0o600)
+    target_before = target.read_bytes()
+    settings = Settings(
+        _env_file=None,
+        database_url=f"sqlite:///{database}",
+        data_dir=data_dir,
+    )
+    engine = create_engine_for(settings)
+
+    with engine.connect() as original_connection:
+        database.rename(detached_database)
+        database.symlink_to(target)
+
+        with pytest.raises(DatabasePermissionsError):
+            engine.connect()
+
+        original_connection.exec_driver_sql(
+            "CREATE TABLE remains_on_original (id INTEGER PRIMARY KEY)"
+        )
+        original_connection.commit()
+        assert "remains_on_original" in inspect(original_connection).get_table_names()
+
+    assert target.read_bytes() == target_before
+    with sqlite3.connect(target) as target_connection:
+        assert target_connection.execute("SELECT value FROM sentinel").fetchone() == (
+            "unchanged",
+        )
 
 
 def test_verified_sqlite_configurator_fails_closed_when_wal_is_unavailable() -> None:

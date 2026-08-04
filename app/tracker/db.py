@@ -23,10 +23,10 @@ from sqlmodel import Session, create_engine
 from app.config.settings import Settings
 from app.tracker.migrations import (
     configure_sqlite_connection,
+    create_sqlite_connection_creator,
     is_file_backed_sqlite_url,
     prepare_sqlite_database_path,
     upgrade_database,
-    verify_sqlite_database_identity,
 )
 
 
@@ -39,18 +39,25 @@ def _configure_sqlite_connection(
 
 def create_engine_for(settings: Settings) -> Engine:
     url = settings.database_url
-    expected_identity = prepare_sqlite_database_path(url)
-    engine = create_engine(url, echo=False)
+    prepared_path = prepare_sqlite_database_path(url)
+    if prepared_path is None:
+        engine = create_engine(url, echo=False)
+    else:
+        engine = create_engine(
+            url,
+            echo=False,
+            creator=create_sqlite_connection_creator(url, prepared_path),
+        )
     if engine.dialect.name == "sqlite":
         event.listen(
             engine,
             "connect",
             partial(_configure_sqlite_connection, file_backed=is_file_backed_sqlite_url(url)),
         )
-        if expected_identity is not None:
+        if prepared_path is not None:
             try:
                 with engine.connect():
-                    verify_sqlite_database_identity(url, expected_identity)
+                    pass
             except Exception:
                 engine.dispose()
                 raise
