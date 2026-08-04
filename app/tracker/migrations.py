@@ -101,14 +101,27 @@ def _safe_open_flags(*, directory: bool = False) -> int:
 def _verify_descriptor(
     descriptor: int, expected_mode: int, label: str, *, directory: bool
 ) -> FileIdentity:
+    """Validate an already-open descriptor and self-heal a wrong-but-owned mode.
+
+    Order matters: type, then ownership, then mode. Ownership is confirmed
+    *before* any chmod so a directory or file belonging to someone else is
+    never modified -- it is only ever refused. Self-healing operates on the
+    descriptor itself (``os.fchmod``), never on a path string, so it stays
+    immune to the path being swapped out from under us between check and use.
+    """
     metadata = os.fstat(descriptor)
     expected_type = stat.S_ISDIR if directory else stat.S_ISREG
     if not expected_type(metadata.st_mode):
         raise DatabasePermissionsError(f"SQLite {label} must not be a symlink or special file")
-    if stat.S_IMODE(metadata.st_mode) != expected_mode:
-        raise DatabasePermissionsError(f"SQLite {label} permissions must be {expected_mode:04o}")
     if hasattr(os, "getuid") and metadata.st_uid != os.getuid():
         raise DatabasePermissionsError(f"SQLite {label} must be owned by the current user")
+    if stat.S_IMODE(metadata.st_mode) != expected_mode:
+        os.fchmod(descriptor, expected_mode)
+        metadata = os.fstat(descriptor)
+        if stat.S_IMODE(metadata.st_mode) != expected_mode:
+            raise DatabasePermissionsError(
+                f"SQLite {label} permissions could not be secured to {expected_mode:04o}"
+            )
     return metadata.st_dev, metadata.st_ino
 
 
@@ -197,6 +210,15 @@ def prepare_sqlite_database_path(url: str) -> PreparedSQLitePath | None:
     database_path = _file_backed_sqlite_path(url)
     if database_path is None:
         return None
+    # Resolve only the directory portion, once, up front. This accepts a
+    # legitimately symlinked configured data directory (e.g. macOS's
+    # /var -> /private/var, or a user symlinking data/ onto another
+    # volume) while leaving the database filename itself untouched, so a
+    # symlinked *file* is still caught below. The resolved parent is
+    # walked component-by-component with O_NOFOLLOW exactly as before,
+    # which still catches a component being swapped for a symlink between
+    # this resolve() and the walk.
+    database_path = database_path.parent.resolve() / database_path.name
     directory_fd = _open_data_directory(database_path.parent, create=True)
     try:
         directory_metadata = os.fstat(directory_fd)

@@ -71,6 +71,30 @@ def test_ingest_url_failure_tells_user_to_paste(tmp_path, monkeypatch, capsys):
     assert "paste" in capsys.readouterr().err.lower()
 
 
+def test_database_permissions_error_prints_actionable_message_not_a_traceback(
+    tmp_path, monkeypatch, capsys
+):
+    """A genuinely unsafe path (here, a database filename that is a symlink
+    pointing outside the data directory -- not self-healable, since it is
+    not a mode problem) must surface as a clear, non-zero-exit CLI message
+    naming the path, not a raw stack trace.
+    """
+    data_dir = tmp_path / "data"
+    data_dir.mkdir(mode=0o700)
+    target = tmp_path / "outside-target.db"
+    target.touch(mode=0o600)
+    (data_dir / "cli.db").symlink_to(target)
+    monkeypatch.setenv("DATABASE_URL", f"sqlite:///{data_dir}/cli.db")
+    monkeypatch.setenv("DATA_DIR", str(data_dir))
+
+    code = main(["ingest", "--file", str(_write_posting(tmp_path))])
+
+    err = capsys.readouterr().err
+    assert code == 1
+    assert "Traceback" not in err
+    assert str(data_dir) in err
+
+
 def test_followups_due_runs_with_no_applied_jobs(tmp_path, monkeypatch):
     monkeypatch.setenv("DATABASE_URL", f"sqlite:///{tmp_path}/cli.db")
     monkeypatch.setenv("DATA_DIR", str(tmp_path))

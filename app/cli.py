@@ -14,6 +14,7 @@ from app.services.build_packet import generate_packet
 from app.services.import_job import import_and_score
 from app.services.score_job import rescore
 from app.tracker.db import create_engine_for, init_db, session_scope
+from app.tracker.migrations import DatabasePermissionsError
 from app.tracker.repository import JobRepository
 from app.tracker.status_manager import transition
 
@@ -59,8 +60,15 @@ def main(argv: list[str] | None = None) -> int:
     settings = Settings()
     configure_logging(settings.log_level)
 
-    engine = create_engine_for(settings)
-    init_db(engine)
+    try:
+        engine = create_engine_for(settings)
+        init_db(engine)
+    except DatabasePermissionsError as exc:
+        print(
+            f"Cannot use SQLite data directory or database at {settings.data_dir}: {exc}",
+            file=sys.stderr,
+        )
+        return 1
     provider = get_provider(settings)
     rules = load_rules()
 

@@ -178,9 +178,15 @@ def test_file_backed_sqlite_enables_safety_pragmas_and_foreign_keys(settings: Se
             )
 
 
-def test_file_backed_sqlite_rejects_broad_permissions_and_creates_private_paths(
+def test_file_backed_sqlite_self_heals_broad_permissions_on_preexisting_paths(
     tmp_path: Path,
 ) -> None:
+    """A pre-existing data directory or database file left at a broader mode
+    than 0700/0600 -- e.g. the 0755 that plain `mkdir` (and the repo's
+    committed `data/`) produce -- must be corrected in place, not refused.
+    Refusing here is the out-of-box regression: a fresh clone's `data/` is
+    0755 and the tool must still run against it.
+    """
     data_dir = tmp_path / "data"
     settings = Settings(
         _env_file=None,
@@ -194,13 +200,12 @@ def test_file_backed_sqlite_rejects_broad_permissions_and_creates_private_paths(
     assert stat.S_IMODE(database.stat().st_mode) == 0o600
 
     os.chmod(data_dir, 0o755)
-    with pytest.raises(DatabasePermissionsError):
-        create_engine_for(settings)
+    create_engine_for(settings)
+    assert stat.S_IMODE(data_dir.stat().st_mode) == 0o700
 
-    os.chmod(data_dir, 0o700)
     os.chmod(database, 0o644)
-    with pytest.raises(DatabasePermissionsError):
-        create_engine_for(settings)
+    create_engine_for(settings)
+    assert stat.S_IMODE(database.stat().st_mode) == 0o600
 
 
 def test_alembic_env_never_stores_or_exposes_percent_encoded_credentials(
@@ -340,7 +345,16 @@ def test_legacy_adoption_holds_exclusive_lock_through_backup_and_stamp(
     assert "race_during_stamp" not in inspect(engine).get_table_names()
 
 
-def test_file_backed_sqlite_rejects_symlink_data_directory(tmp_path: Path) -> None:
+def test_file_backed_sqlite_accepts_legitimately_symlinked_data_directory(
+    tmp_path: Path,
+) -> None:
+    """A symlinked *configured* data directory (macOS's /var -> /private/var,
+    or a user symlinking data/ onto another volume) is a legitimate setup
+    and must work -- the guard exists to stop a path component being swapped
+    mid-walk, not to forbid symlinks outright. The configured directory path
+    is resolved once, up front, then walked with the same O_NOFOLLOW
+    component-by-component logic as before.
+    """
     real_directory = tmp_path / "real-data"
     real_directory.mkdir(mode=0o700)
     symlink_directory = tmp_path / "linked-data"
@@ -351,10 +365,13 @@ def test_file_backed_sqlite_rejects_symlink_data_directory(tmp_path: Path) -> No
         data_dir=symlink_directory,
     )
 
-    with pytest.raises(DatabasePermissionsError):
-        create_engine_for(settings)
+    engine = create_engine_for(settings)
+    init_db(engine)
 
-    assert not (real_directory / "database.db").exists()
+    database = real_directory / "database.db"
+    assert database.exists()
+    assert stat.S_IMODE(real_directory.stat().st_mode) == 0o700
+    assert stat.S_IMODE(database.stat().st_mode) == 0o600
 
 
 def test_file_backed_sqlite_rejects_symlink_database(tmp_path: Path) -> None:
@@ -556,3 +573,71 @@ def test_verified_sqlite_configurator_fails_closed_when_wal_is_unavailable() -> 
         pytest.raises(migrations.DatabasePragmaError, match="journal mode"),
     ):
         migrations.configure_sqlite_connection(connection, file_backed=True)
+
+
+def test_verify_descriptor_checks_ownership_before_ever_chmoding(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A directory not owned by the current user must be refused outright,
+    never self-healed. Constructing a real not-my-uid directory requires
+    root, which this suite cannot assume, so this exercises the guard
+    directly: `os.getuid` is patched to simulate a mismatch, `os.fchmod` is
+    patched to blow up if called at all, and the directory is *also* left
+    at the wrong mode (0755) to prove the ownership check runs -- and
+    rejects -- before any chmod is attempted, not merely that the two
+    checks individually work.
+    """
+    directory = tmp_path / "not-mine"
+    directory.mkdir(mode=0o755)
+    descriptor = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
+    real_uid = os.getuid()
+    try:
+        # `migrations.os` is the same module object as `os` -- patching one
+        # patches both -- so the replacement must not call the live
+        # `os.getuid()` itself (that would recurse into its own patch).
+        monkeypatch.setattr(migrations.os, "getuid", lambda: real_uid + 1)
+        monkeypatch.setattr(
+            migrations.os,
+            "fchmod",
+            lambda *_args: (_ for _ in ()).throw(AssertionError("must not chmod unowned path")),
+        )
+
+        with pytest.raises(DatabasePermissionsError, match="owned by the current user"):
+            migrations._verify_descriptor(descriptor, 0o700, "data directory", directory=True)
+    finally:
+        os.close(descriptor)
+    assert stat.S_IMODE(directory.stat().st_mode) == 0o755
+
+
+def test_ingest_succeeds_against_a_plain_mkdir_data_directory(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The regression this whole fix targets: `pytest`'s `tmp_path` is
+    created at 0700, so every other test in this module that hands
+    `tmp_path` straight to `data_dir` passes by accident and would not have
+    caught the real-world bug. The repo's committed `data/` -- and any
+    directory a plain `mkdir()` produces -- is 0755. This test builds a
+    scratch directory the same way (nested under `tmp_path`, via a bare
+    `.mkdir()` rather than as `tmp_path` itself) to reproduce that exact
+    starting mode, then runs a real ingest through `create_engine_for` +
+    `init_db` end to end against it. Nothing is written under the repo's
+    own `data/`.
+    """
+    scratch_root = tmp_path / "scratch-home"
+    scratch_root.mkdir()
+    data_dir = scratch_root / "data"
+    data_dir.mkdir()
+    assert stat.S_IMODE(data_dir.stat().st_mode) == 0o755, (
+        "precondition: this must reproduce the repo's real data/ mode, not tmp_path's 0700"
+    )
+    settings = Settings(
+        _env_file=None,
+        database_url=f"sqlite:///{data_dir}/job_huntress.db",
+        data_dir=data_dir,
+    )
+
+    engine = create_engine_for(settings)
+    init_db(engine)
+
+    assert stat.S_IMODE(data_dir.stat().st_mode) == 0o700
+    assert stat.S_IMODE((data_dir / "job_huntress.db").stat().st_mode) == 0o600

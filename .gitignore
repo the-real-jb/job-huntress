@@ -16,3 +16,4 @@ data/resumes/
 !data/**/.gitkeep
 .superpowers/
 conductor/
+.DS_Store
