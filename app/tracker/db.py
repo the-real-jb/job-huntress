@@ -18,15 +18,19 @@ from contextlib import contextmanager
 from functools import partial
 
 from sqlalchemy import Engine, event
+from sqlalchemy.pool import ConnectionPoolEntry, PoolProxiedConnection
 from sqlmodel import Session, create_engine
 
 from app.config.settings import Settings
 from app.tracker.migrations import (
+    DatabasePermissionsError,
+    PreparedSQLitePath,
     configure_sqlite_connection,
     create_sqlite_connection_creator,
     is_file_backed_sqlite_url,
     prepare_sqlite_database_path,
     upgrade_database,
+    validate_prepared_sqlite_path,
 )
 
 
@@ -35,6 +39,20 @@ def _configure_sqlite_connection(
 ) -> None:
     if isinstance(dbapi_connection, sqlite3.Connection):
         configure_sqlite_connection(dbapi_connection, file_backed=file_backed)
+
+
+def _validate_sqlite_checkout(
+    _: object,
+    connection_record: ConnectionPoolEntry,
+    __: PoolProxiedConnection,
+    *,
+    prepared_path: PreparedSQLitePath,
+) -> None:
+    try:
+        validate_prepared_sqlite_path(prepared_path)
+    except DatabasePermissionsError as error:
+        connection_record.invalidate(error, soft=False)
+        raise
 
 
 def create_engine_for(settings: Settings) -> Engine:
@@ -55,6 +73,11 @@ def create_engine_for(settings: Settings) -> Engine:
             partial(_configure_sqlite_connection, file_backed=is_file_backed_sqlite_url(url)),
         )
         if prepared_path is not None:
+            event.listen(
+                engine,
+                "checkout",
+                partial(_validate_sqlite_checkout, prepared_path=prepared_path),
+            )
             try:
                 with engine.connect():
                     pass

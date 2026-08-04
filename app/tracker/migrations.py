@@ -224,7 +224,8 @@ def _open_prepared_sqlite_path(prepared: PreparedSQLitePath) -> tuple[int, int]:
         raise
 
 
-def _revalidate_prepared_sqlite_path(prepared: PreparedSQLitePath) -> None:
+def validate_prepared_sqlite_path(prepared: PreparedSQLitePath) -> None:
+    """Fail closed when a prepared SQLite directory entry no longer matches."""
     directory_fd, descriptor = _open_prepared_sqlite_path(prepared)
     try:
         _verify_descriptor(descriptor, 0o600, "database", directory=False)
@@ -247,7 +248,7 @@ def create_sqlite_connection_creator(
         connection: sqlite3.Connection | None = None
         try:
             connection = dbapi_connect(*connect_args, **connect_kwargs)
-            _revalidate_prepared_sqlite_path(prepared)
+            validate_prepared_sqlite_path(prepared)
             return connection
         except Exception:
             if connection is not None:

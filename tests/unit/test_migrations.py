@@ -505,6 +505,51 @@ def test_every_primary_connection_revalidates_identity_before_pragmas_and_writes
         )
 
 
+def test_idle_pooled_connection_revalidates_identity_before_checkout_write(
+    tmp_path: Path,
+) -> None:
+    data_dir = tmp_path / "idle-pool-swap"
+    database = data_dir / "primary.db"
+    detached_database = data_dir / "detached-primary.db"
+    target = tmp_path / "idle-pool-substituted-target.db"
+    with sqlite3.connect(target) as target_connection:
+        target_connection.execute("CREATE TABLE sentinel (value TEXT NOT NULL)")
+        target_connection.execute("INSERT INTO sentinel VALUES ('unchanged')")
+    os.chmod(target, 0o600)
+    settings = Settings(
+        _env_file=None,
+        database_url=f"sqlite:///{database}",
+        data_dir=data_dir,
+    )
+    engine = create_engine_for(settings)
+    init_db(engine)
+    with engine.begin() as connection:
+        pooled_dbapi_connection = connection.connection.driver_connection
+        assert isinstance(pooled_dbapi_connection, sqlite3.Connection)
+        connection.exec_driver_sql("CREATE TABLE original_marker (id INTEGER PRIMARY KEY)")
+
+    database.rename(detached_database)
+    database.symlink_to(target)
+    detached_before = detached_database.read_bytes()
+    target_before = target.read_bytes()
+    entered_write_body = False
+    checkout_error: DatabasePermissionsError | None = None
+
+    try:
+        with engine.begin() as connection:
+            entered_write_body = True
+            connection.exec_driver_sql("CREATE TABLE must_not_be_written (id INTEGER PRIMARY KEY)")
+    except DatabasePermissionsError as error:
+        checkout_error = error
+
+    assert not entered_write_body
+    assert checkout_error is not None
+    with pytest.raises(sqlite3.ProgrammingError, match="closed"):
+        pooled_dbapi_connection.execute("SELECT 1")
+    assert detached_database.read_bytes() == detached_before
+    assert target.read_bytes() == target_before
+
+
 def test_verified_sqlite_configurator_fails_closed_when_wal_is_unavailable() -> None:
     with (
         sqlite3.connect(":memory:") as connection,
