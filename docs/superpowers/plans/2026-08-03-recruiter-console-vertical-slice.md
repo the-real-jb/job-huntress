@@ -18,6 +18,12 @@ pytest, Ruff, and strict mypy.
 
 - Python remains `>=3.11`; Ruff's line length remains 100 and mypy remains strict.
 - SQLite is the local source of truth; new schema changes go through Alembic, not `create_all`.
+- Legacy adoption is SQLite-only: a non-SQLite unversioned legacy database raises a typed error and
+  is never stamped or altered.
+- Data directories are owner-only (`0700`) and SQLite database/backup files are owner-only (`0600`);
+  setup refuses broader permissions rather than silently weakening this boundary.
+- Every file-backed SQLite connection enables foreign keys, WAL, a 5000 ms busy timeout, and
+  `synchronous=NORMAL` before use.
 - Parsing and scoring remain deterministic pure functions with no CLI, database, network, or LLM imports.
 - The complete demo path requires no network access, API key, browser, or external scheduler.
 - The numeric fit score is produced only by the existing deterministic scoring rules.
@@ -25,6 +31,13 @@ pytest, Ruff, and strict mypy.
 - No command submits an application, sends a recruiter message, bypasses CAPTCHA, or scrapes a login.
 - The demo connector has immutable `source_id`, `version`, and `config_schema_version` values.
 - Human output uses Rich; `--format json` uses stable keys and writes diagnostics only to stderr.
+- Prompts are permitted only when both input and output are attached to a real TTY; JSON/JSONL and
+  non-TTY invocations never prompt and expose an explicit noninteractive command instead.
+- Persisted source configuration, subscription query, and response metadata are recursively bounded,
+  validated, and sanitized. Secret-bearing keys or URL credentials are rejected; secret references
+  may contain only environment-variable names. Posting text is limited to 1 MiB and canonical JSON
+  to 2 MiB before processing. Secret-bearing text/payload is quarantined without persistence; contact
+  PII is redacted, and protected-contact persistence is deferred from this slice.
 - `python -m app` keeps all seven existing flat commands working for one compatibility release.
 - The first demo scan creates three leads graded A, B, and D; the second adds no leads or snapshots.
 
@@ -83,12 +96,13 @@ pytest, Ruff, and strict mypy.
 **Interfaces:**
 - Consumes: `create_engine_for(settings: Settings) -> Engine` and the current four SQLModel tables.
 - Produces: `upgrade_database(engine: Engine, revision: str = "head") -> None`; `init_db(engine)`
-  delegates to it.
+  delegates to it. Also produces `LegacyAdoptionUnsupported` and permission/integrity typed errors
+  whose messages never include database URLs or passwords.
 
 - [ ] **Step 1: Write failing fresh/legacy migration tests**
 
 ```python
-def test_upgrade_database_builds_fresh_schema(settings):
+def test_upgrade_database_builds_fresh_schema_and_seeds_schema_version(settings):
     engine = create_engine_for(settings)
     upgrade_database(engine)
     assert set(inspect(engine).get_table_names()) >= {
@@ -96,20 +110,43 @@ def test_upgrade_database_builds_fresh_schema(settings):
     }
     with engine.connect() as connection:
         assert connection.execute(text("SELECT version_num FROM alembic_version")).scalar_one()
+    with Session(engine) as session:
+        schema_version = session.get(SchemaVersion, 1)
+        assert schema_version is not None
+        assert schema_version.version == 1
 
 
 def test_upgrade_database_adopts_and_backs_up_legacy_schema(settings):
     engine = create_engine_for(settings)
-    upgrade_database(engine, revision="0001_legacy_baseline")
-    with engine.begin() as connection:
-        connection.exec_driver_sql("DROP TABLE alembic_version")
+    # This is deliberately pre-Alembic: the legacy application created its SQLModel tables directly.
+    create_exact_legacy_schema(engine)
     with Session(engine) as session:
-        session.add(JobLead(source="manual", description_raw="raw", description_clean="clean"))
+        lead = JobLead(source="manual", description_raw="raw", description_clean="clean",
+                       red_flags=["legacy-json"])
+        session.add(lead)
+        session.flush()
+        session.add(ApplicationPacketRow(job_lead_id=lead.id, resume_variant="qa",
+                    tailored_summary="summary", recruiter_message="draft"))
+        session.add(AuditEvent(event_type="legacy", job_lead_id=lead.id,
+                               payload={"nested": {"retained": True}}))
         session.commit()
     upgrade_database(engine)
     backups = list(settings.data_dir.glob("test.db.pre-alembic-*.bak"))
     assert len(backups) == 1
     assert stat.S_IMODE(backups[0].stat().st_mode) == 0o600
+    with sqlite3.connect(backups[0]) as backup:
+        assert backup.execute("PRAGMA foreign_keys=ON").fetchone()[0] == 1
+        clean, red_flags = backup.execute(
+            "SELECT description_clean, red_flags FROM joblead"
+        ).fetchone()
+        assert clean == "clean"
+        assert json.loads(red_flags) == ["legacy-json"]
+        assert backup.execute(
+            "SELECT packet.job_lead_id FROM applicationpacketrow AS packet "
+            "JOIN joblead AS lead ON lead.id = packet.job_lead_id"
+        ).fetchone() == (lead.id,)
+        payload = backup.execute("SELECT payload FROM auditevent").fetchone()[0]
+        assert json.loads(payload) == {"nested": {"retained": True}}
     with Session(engine) as session:
         assert session.exec(select(JobLead)).one().description_clean == "clean"
 
@@ -139,7 +176,22 @@ def test_backup_failure_aborts_before_stamp(settings, monkeypatch):
     with pytest.raises(OSError, match="disk full"):
         upgrade_database(engine)
     assert "alembic_version" not in inspect(engine).get_table_names()
+
+
+def test_legacy_adoption_rejects_non_sqlite_engine(non_sqlite_engine):
+    create_exact_legacy_schema(non_sqlite_engine)
+    before = reflect_legacy_schema_and_rows(non_sqlite_engine)
+    with pytest.raises(LegacyAdoptionUnsupported):
+        upgrade_database(non_sqlite_engine)
+    assert "alembic_version" not in inspect(non_sqlite_engine).get_table_names()
+    assert reflect_legacy_schema_and_rows(non_sqlite_engine) == before
 ```
+
+`create_exact_legacy_schema` must call `SQLModel.metadata.create_all(..., tables=[...])` with only
+the four legacy tables, then seed `SchemaVersion(id=1, version=1)`. Passing an explicit table list is
+required so this historical fixture stays exact after later recruiter models join global metadata.
+`reflect_legacy_schema_and_rows` captures table/column/constraint signatures plus representative
+legacy rows, proving an unsupported adoption attempt neither stamps nor changes the database.
 
 - [ ] **Step 2: Run the tests and confirm the missing migration API**
 
@@ -172,8 +224,10 @@ Expected: the editable install succeeds and `.venv/bin/alembic --version` report
 
 `alembic.ini` must set `script_location = app/tracker/alembic`. In `env.py`, import
 `app.tracker.models` before assigning `target_metadata = SQLModel.metadata`, prefer the
-`ALEMBIC_DATABASE_URL` environment variable over the configured URL, and use
-`render_as_batch=True` for SQLite migrations.
+`ALEMBIC_DATABASE_URL` environment variable over the safe placeholder, and use
+`render_as_batch=True` for SQLite migrations. Runtime upgrades always supply an already-open
+connection through `Config.attributes["connection"]`; no cleartext database password may be written
+to Alembic configuration, exceptions, or logs.
 
 ```python
 def run_migrations_online() -> None:
@@ -222,26 +276,33 @@ class UnknownLegacySchema(RuntimeError):
     pass
 
 
-def _alembic_config(engine: Engine) -> Config:
+class LegacyAdoptionUnsupported(RuntimeError):
+    pass
+
+
+def _alembic_config() -> Config:
     config = Config(str(REPO_ROOT / "alembic.ini"))
-    config.set_main_option("sqlalchemy.url", engine.url.render_as_string(hide_password=False))
+    # Runtime migrations use Config.attributes["connection"]. This placeholder contains no secret.
+    config.set_main_option("sqlalchemy.url", "sqlite://")
     return config
 
 
 def _run_alembic(connection: Connection, revision: str) -> None:
-    config = _alembic_config(connection.engine)
+    config = _alembic_config()
     config.attributes["connection"] = connection
     command.upgrade(config, revision)
 
 
 def upgrade_database(engine: Engine, revision: str = "head") -> None:
-    config = _alembic_config(engine)
+    config = _alembic_config()
     tables = set(inspect(engine).get_table_names())
     legacy_tables = {"joblead", "applicationpacketrow", "auditevent", "schemaversion"}
     unversioned = tables - {"alembic_version"}
     if "alembic_version" not in tables and unversioned and unversioned != legacy_tables:
         raise UnknownLegacySchema(sorted(unversioned))
     if unversioned == legacy_tables and "alembic_version" not in tables:
+        if engine.dialect.name != "sqlite":
+            raise LegacyAdoptionUnsupported("legacy adoption is supported only for SQLite")
         _verify_legacy_schema_fingerprint(engine)
         with engine.connect() as connection:
             result = connection.exec_driver_sql("PRAGMA integrity_check").scalar_one()
@@ -304,8 +365,10 @@ Any missing, added, or drifted element raises before backup or stamp.
 
 `_backup_sqlite_database` must use `sqlite3.Connection.backup`, reserve a collision-safe timestamp
 plus UUID filename with `os.open(..., os.O_CREAT | os.O_EXCL, 0o600)`, enforce and verify mode `0600`,
-and no-op for `:memory:` or non-SQLite engines. Any backup or permission failure propagates before
-stamping or upgrading.
+and no-op for `:memory:` or non-SQLite engines. Before creating a file-backed engine, create/verify
+the data directory at `0700`; create/verify the database at `0600`. A broader existing directory or
+database raises `DatabasePermissionsError` before migration. Any backup or permission failure
+propagates before stamping or upgrading.
 
 - [ ] **Step 8: Replace `create_all` startup with migrations and enable SQLite foreign keys**
 
@@ -317,21 +380,27 @@ def init_db(engine: Engine) -> None:
 In `create_engine_for`, register a SQLite connection listener before the engine is first used:
 
 ```python
-def _enable_sqlite_foreign_keys(dbapi_connection: object, _: object) -> None:
+def _configure_sqlite_connection(dbapi_connection: object, _: object) -> None:
     if isinstance(dbapi_connection, sqlite3.Connection):
         cursor = dbapi_connection.cursor()
         cursor.execute("PRAGMA foreign_keys=ON")
+        if is_file_backed_sqlite_url(url):
+            cursor.execute("PRAGMA journal_mode=WAL")
+            cursor.execute("PRAGMA busy_timeout=5000")
+            cursor.execute("PRAGMA synchronous=NORMAL")
         cursor.close()
 
 
 engine = create_engine(url, echo=False)
 if engine.dialect.name == "sqlite":
-    event.listen(engine, "connect", _enable_sqlite_foreign_keys)
+    event.listen(engine, "connect", _configure_sqlite_connection)
 return engine
 ```
 
-Add a test that a fresh connection returns `1` for `PRAGMA foreign_keys` and rejects an
-`ApplicationPacketRow` whose `job_lead_id` does not exist.
+Add a test that a fresh file-backed connection returns `1` for `PRAGMA foreign_keys`, `wal` for
+`journal_mode`, `5000` for `busy_timeout`, and `1` for `synchronous`; it must also reject an
+`ApplicationPacketRow` whose `job_lead_id` does not exist. Add a permissions test that a `0755` data
+directory or `0644` database is rejected and a newly created data directory/database is `0700`/`0600`.
 
 - [ ] **Step 9: Verify migration and existing tracker behavior**
 
@@ -353,13 +422,17 @@ git commit -m "feat(db): bootstrap Alembic migrations"
 - Modify: `app/tracker/alembic/env.py`
 - Create: `app/tracker/recruiter_models.py`
 - Create: `app/tracker/alembic/versions/0002_recruiter_slice.py`
+- Create: `app/security/secret_fields.py`
+- Create: `app/security/persisted_value_policy.py`
 - Test: `tests/unit/test_recruiter_models.py`
+- Test: `tests/unit/test_persisted_value_policy.py`
 
 **Interfaces:**
 - Consumes: Alembic head `0001_legacy_baseline` and existing `JobLead` rows.
 - Produces: `SourceDefinition`, `SourceSubscription`, `ScanInvocation`, `ScanRun`, `SourcePosting`,
   `PostingSnapshot`, `JobLeadSourceLink`, `ScanObservation`, `AnalysisFinding`,
-  `AnalysisFindingInput`, and `OutboxEvent` SQLModel tables.
+  `AnalysisFindingInput`, and `OutboxEvent` SQLModel tables, plus the shared
+  `validate_persisted_json(...)` ingress boundary.
 
 - [ ] **Step 1: Write failing schema and uniqueness tests**
 
@@ -451,6 +524,7 @@ class ScanRun(SQLModel, table=True):
     started_at: datetime = Field(default_factory=utc_now)
     finished_at: datetime | None = None
     counts: dict[str, int] = Field(default_factory=dict, sa_column=Column(JSON))
+    response_metadata: dict[str, JsonValue] = Field(default_factory=dict, sa_column=Column(JSON))
     error_summary: str | None = None
 
 
@@ -497,11 +571,12 @@ class ScanObservation(SQLModel, table=True):
     __table_args__ = (UniqueConstraint("scan_run_id", "source_posting_id"),)
     id: str = Field(default_factory=new_uuid, primary_key=True)
     scan_run_id: str = Field(foreign_key="scan_run.id", index=True)
-    source_posting_id: str = Field(foreign_key="source_posting.id", index=True)
+    source_posting_id: str | None = Field(default=None, foreign_key="source_posting.id", index=True)
     posting_snapshot_id: str | None = Field(default=None, foreign_key="posting_snapshot.id")
     external_id: str
     outcome: str
     observed_at: datetime = Field(default_factory=utc_now)
+    safe_error_code: str | None = None
     error_summary: str | None = None
 
 
@@ -566,22 +641,33 @@ ALEMBIC_DATABASE_URL="$plan_db_url" .venv/bin/alembic revision --autogenerate \
   --rev-id 0002_recruiter_slice -m "recruiter slice"
 ```
 
-The migration must create the eleven explicit snake-case tables and their constraints without
+The migration must create the eleven explicit snake-case tables and their constraints (including the
+validated `scan_run.response_metadata` JSON column) without
 altering or batch-rebuilding `joblead`. Its downgrade removes only the new tables in reverse
 dependency order. Add an upgrade/downgrade test whose legacy database contains both a `JobLead` and
 an `ApplicationPacketRow`; both rows must survive the round trip unchanged.
 
+Model-boundary tests belong with this task: attempts to construct a `SourceDefinition` whose
+`config_json`, a `SourceSubscription` whose `query_json`, or a `ScanRun` whose `response_metadata`
+contains a nested secret key, URL userinfo, or canonical JSON over 2 MiB must raise
+`UnsafePersistedValue` before `session.add` or `flush`. Add field/model validators that call the
+shared recursive validator created in this task; the Task 6 repository must not bypass model
+validation. Matching safe values—including explicitly modeled environment-variable references—must
+round-trip unchanged.
+
 - [ ] **Step 5: Verify schema, uniqueness, and old tests**
 
-Run: `.venv/bin/pytest tests/unit/test_recruiter_models.py tests/unit/test_repository.py -v`
+Run: `.venv/bin/pytest tests/unit/test_recruiter_models.py \
+  tests/unit/test_persisted_value_policy.py tests/unit/test_repository.py -v`
 
 Expected: all pass, including unique snapshot/finding identity and legacy `JobLead` round trips.
 
 - [ ] **Step 6: Commit**
 
 ```bash
-git add app/tracker/recruiter_models.py app/tracker/alembic \
-  tests/unit/test_recruiter_models.py
+git add app/tracker/recruiter_models.py app/tracker/alembic app/security/secret_fields.py \
+  app/security/persisted_value_policy.py tests/unit/test_recruiter_models.py \
+  tests/unit/test_persisted_value_policy.py
 git commit -m "feat(db): add recruiter evidence schema"
 ```
 
@@ -590,12 +676,14 @@ git commit -m "feat(db): add recruiter evidence schema"
 **Files:**
 - Create: `app/sources/__init__.py`
 - Create: `app/sources/contracts.py`
-- Create: `app/security/secret_fields.py`
+- Modify: `app/security/secret_fields.py`
+- Modify: `app/security/persisted_value_policy.py`
 - Create: `app/security/source_policy.py`
 - Create: `app/security/posting_sanitizer.py`
 - Test: `tests/unit/test_source_contracts.py`
 - Test: `tests/unit/test_source_policy.py`
 - Test: `tests/unit/test_posting_sanitizer.py`
+- Modify: `tests/unit/test_persisted_value_policy.py`
 
 **Interfaces:**
 - Consumes: `app.security.pii_redaction.redact(text: str) -> str`.
@@ -629,17 +717,39 @@ def test_sanitizer_drops_secrets_and_redacts_contact_pii():
     item = posting(
         canonical_url="https://jobs.example/1?utm_source=x&token=secret&lang=en",
         raw_text="Email recruiter@example.com or call 864-555-1234",
-        raw_payload={
-            "department": {"name": "QA", "accessToken": "secret"},
-            "signature": "secret",
-            "email": "recruiter@example.com",
-        },
+        raw_payload={"department": {"name": "QA"}, "email": "recruiter@example.com"},
     )
     result = sanitize_posting(item, retained_fields=frozenset({"department"}))
     assert result.canonical_url == "https://jobs.example/1?lang=en"
     assert result.redacted_text == "Email [EMAIL] or call [PHONE]"
     assert result.sanitized_payload == {"department": {"name": "QA"}}
-    assert "secret" not in result.model_dump_json()
+    assert "recruiter@example.com" not in result.model_dump_json()
+
+
+@pytest.mark.parametrize("text,payload", [
+    ("Authorization: Bearer actual-secret", {}),
+    ("ordinary posting", {"nested": {"accessToken": "actual-secret"}}),
+])
+def test_sanitizer_quarantines_secret_material_before_persistence(text, payload):
+    with pytest.raises(QuarantinedPosting):
+        sanitize_posting(posting(raw_text=text, raw_payload=payload), retained_fields=frozenset())
+
+
+def test_persisted_values_reject_nested_secrets_url_credentials_and_oversize_json():
+    with pytest.raises(UnsafePersistedValue):
+        validate_persisted_json({"filter": {"Authorization": "Bearer secret"}}, context="query")
+    with pytest.raises(UnsafePersistedValue):
+        validate_persisted_json({"endpoint": "https://user:pass@example.com"}, context="config")
+    with pytest.raises(UnsafePersistedValue):
+        validate_persisted_json({"body": "x" * (2 * 1024 * 1024)}, context="metadata")
+
+
+def test_persisted_env_reference_accepts_name_but_not_value():
+    assert validate_persisted_json(
+        {"env_refs": {"api_key": "ADZUNA_API_KEY"}}, context="config"
+    ) == {"env_refs": {"api_key": "ADZUNA_API_KEY"}}
+    with pytest.raises(UnsafePersistedValue):
+        validate_persisted_json({"env_refs": {"api_key": "actual-secret"}}, context="config")
 
 
 def test_policy_rejects_expired_or_unsupported_access():
@@ -654,7 +764,10 @@ def test_policy_rejects_expired_or_unsupported_access():
 
 Add parameterized cases for a missing production expiry, a future `reviewed_at`, expiry at/before
 review time, and retained names `api_key`, `accessToken`, `Authorization`, and `cookie`. Add URL
-cases for mixed-case/nested secret keys and `https://user:password@example.com/job`.
+cases for mixed-case/nested secret keys and `https://user:password@example.com/job`, 1 MiB and
+1 MiB+1 posting text, nested payload secrets, and 2 MiB/2 MiB+1 canonical JSON. These are
+pre-processing tests: rejected/quarantined input creates no snapshot, audit, observation with raw
+content, outbox event, or log record containing the secret.
 
 - [ ] **Step 2: Run tests and confirm the contracts are missing**
 
@@ -662,7 +775,7 @@ Run:
 
 ```bash
 .venv/bin/pytest tests/unit/test_source_contracts.py tests/unit/test_source_policy.py \
-  tests/unit/test_posting_sanitizer.py -v
+  tests/unit/test_posting_sanitizer.py tests/unit/test_persisted_value_policy.py -v
 ```
 
 Expected: collection fails because `app.sources.contracts` and the policy/sanitizer modules do not exist.
@@ -679,6 +792,12 @@ class SourceCapabilities(BaseModel):
 class SourceConfig(BaseModel):
     model_config = ConfigDict(frozen=True)
     options: dict[str, JsonValue] = Field(default_factory=dict)
+    env_refs: dict[str, str] = Field(default_factory=dict)
+
+    @model_validator(mode="after")
+    def validate_for_persistence(self) -> "SourceConfig":
+        validate_persisted_json(self.model_dump(mode="json"), context="config")
+        return self
 
 
 class ScanRequest(BaseModel):
@@ -711,6 +830,12 @@ class ScanPage(BaseModel):
     next_cursor: str | None = None
     exhausted: bool
     response_metadata: dict[str, JsonValue] = Field(default_factory=dict)
+
+    @field_validator("response_metadata")
+    @classmethod
+    def validate_metadata(cls, value: dict[str, JsonValue]) -> dict[str, JsonValue]:
+        validated = validate_persisted_json(value, context="metadata")
+        return cast(dict[str, JsonValue], validated)
 
 
 @runtime_checkable
@@ -787,6 +912,34 @@ def is_secret_field(name: str) -> bool:
     )
 ```
 
+The Task 2 `persisted_value_policy.py` module is the single recursive ingress boundary for
+`SourceConfig.options`,
+`SourceConfig.env_refs`, `SourceSubscription.query_json`, and `ScanPage.response_metadata` before
+they enter repository models. It serializes with deterministic JSON first, rejects a byte length
+over `2 * 1024 * 1024`, rejects a secret-like key at any depth, and rejects any URL containing
+userinfo or a secret query key. The only exception is the explicit top-level `env_refs` mapping:
+its descriptive keys may be secret-like, but every value must match
+`^[A-Z_][A-Z0-9_]*$`; values are names only, never expanded or logged. It returns a copied,
+canonicalized `JsonValue` or raises `UnsafePersistedValue(context)` with no offending value in its
+message. Validate `SourceConfig` on construction, subscription query in the source repository, and
+response metadata immediately after `connector.scan` and again at its persistence boundary.
+
+```python
+MAX_CANONICAL_JSON_BYTES = 2 * 1024 * 1024
+ENVIRONMENT_NAME = re.compile(r"^[A-Z_][A-Z0-9_]*$")
+
+
+def validate_persisted_json(value: JsonValue, *, context: str) -> JsonValue:
+    _reject_unsafe_tree(value, allow_env_refs=context == "config")
+    encoded = json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()
+    if len(encoded) > MAX_CANONICAL_JSON_BYTES:
+        raise UnsafePersistedValue(f"{context} exceeds canonical JSON limit")
+    return cast(JsonValue, json.loads(encoded))
+```
+
+Task 2 implements this complete helper and its model-boundary tests. This task reuses it from
+`SourceConfig` and `ScanPage`, adding connector-specific cases without creating a second policy.
+
 - [ ] **Step 5: Implement canonical URL and payload sanitization**
 
 ```python
@@ -808,6 +961,11 @@ class SanitizedPosting(BaseModel):
 def sanitize_posting(
     posting: DiscoveredPosting, *, retained_fields: frozenset[str]
 ) -> SanitizedPosting:
+    if len(posting.raw_text.encode("utf-8")) > 1024 * 1024:
+        raise QuarantinedPosting("posting text exceeds 1 MiB")
+    if contains_secret_material(posting.raw_text) or contains_secret_material(posting.raw_payload):
+        raise QuarantinedPosting("posting contains secret material")
+    validate_persisted_json(posting.raw_payload, context="posting payload")
     redacted_text = redact(posting.raw_text)
     payload = {
         key: _sanitize_json(posting.raw_payload[key])
@@ -869,13 +1027,21 @@ def _content_hash(value: JsonValue) -> str:
 `_clean_url` removes fragments and case-insensitive `utm_*`, `token`, `key`, `signature`, and
 `auth` query parameters while preserving and sorting non-secret parameters.
 
+`contains_secret_material` is conservative and value-free in its errors: it recursively rejects
+secret-like payload keys and detects credentials such as `Authorization: Bearer …`, `api_key=…`,
+and private-key markers in text. It runs before redaction, hashing, analysis, logging, audit-event
+creation, or persistence. `QuarantinedPosting` carries only a safe reason and source item identity;
+this vertical slice does not create protected-contact records. Textual email/phone contact data that
+does not trigger secret quarantine is redacted before any snapshot is written.
+
 - [ ] **Step 6: Verify contracts and sanitization**
 
 Run:
 
 ```bash
 .venv/bin/pytest tests/unit/test_source_contracts.py tests/unit/test_source_policy.py \
-  tests/unit/test_posting_sanitizer.py tests/unit/test_pii_redaction.py -v
+  tests/unit/test_posting_sanitizer.py tests/unit/test_persisted_value_policy.py \
+  tests/unit/test_pii_redaction.py -v
 ```
 
 Expected: all pass; stored text/payload/URLs contain neither contact PII nor secret parameters.
@@ -884,8 +1050,9 @@ Expected: all pass; stored text/payload/URLs contain neither contact PII nor sec
 
 ```bash
 git add app/sources app/security/source_policy.py app/security/posting_sanitizer.py \
+  app/security/persisted_value_policy.py \
   tests/unit/test_source_contracts.py tests/unit/test_source_policy.py \
-  tests/unit/test_posting_sanitizer.py
+  tests/unit/test_posting_sanitizer.py tests/unit/test_persisted_value_policy.py
 git commit -m "feat(sources): define safe connector contracts"
 ```
 
@@ -1375,7 +1542,10 @@ git commit -m "feat(db): add atomic posting unit of work"
 def test_demo_scan_persists_complete_provenance(scan_service, engine):
     result = scan_service.run(["demo-default"], ScanTrigger.DEMO)
     assert result.status == "succeeded"
-    assert result.counts == {"observed": 3, "new": 3, "changed": 0, "unchanged": 0, "failed": 0}
+    assert result.counts == {
+        "observed": 3, "new": 3, "changed": 0, "unchanged": 0,
+        "quarantined": 0, "failed": 0,
+    }
     with Session(engine) as session:
         assert len(session.exec(select(SourcePosting)).all()) == 3
         assert len(session.exec(select(PostingSnapshot)).all()) == 3
@@ -1400,6 +1570,27 @@ def test_connector_failure_finishes_run_without_posting_rows(failing_service, en
     with Session(engine) as session:
         assert session.exec(select(ScanRun)).one().status == "failed"
         assert session.exec(select(SourcePosting)).all() == []
+
+
+def test_secret_or_oversize_item_creates_only_safe_quarantine_observation(scan_service, engine):
+    result = scan_service.run(["unsafe-default"], ScanTrigger.MANUAL)
+    assert result.counts["quarantined"] == 1
+    with Session(engine) as session:
+        observation = session.exec(select(ScanObservation)).one()
+        assert observation.outcome == "quarantined"
+        assert observation.source_posting_id is None
+        assert observation.posting_snapshot_id is None
+        assert observation.safe_error_code in {"secret_material", "text_too_large", "json_too_large"}
+        assert observation.external_id.startswith("quarantine-")
+        serialized = observation.model_dump_json()
+        assert "actual-secret" not in serialized
+        assert "ordinary posting" not in serialized
+        run = session.exec(select(ScanRun)).one()
+        assert "actual-secret" not in run.model_dump_json()
+        assert run.response_metadata == {}
+        assert session.exec(select(PostingSnapshot)).all() == []
+        assert session.exec(select(AnalysisFinding)).all() == []
+        assert session.exec(select(OutboxEvent)).all() == []
 ```
 
 - [ ] **Step 2: Run tests and confirm the scan service is missing**
@@ -1581,8 +1772,15 @@ class ScanService:
 
 1. Load an enabled source/subscription and validate a current `SourcePolicy`.
 2. Validate connector configuration and commit a running `ScanRun` in a short unit of work.
-3. Call the connector with no database session open.
-4. Sanitize each item before analysis or persistence.
+3. Call the connector with no database session open. Recursively validate/sanitize its response
+   metadata before writing it to `ScanRun`; an unsafe value records only a safe run failure code and
+   is never persisted or echoed.
+4. Enforce text/JSON limits and detect secret material before analysis, hashing, source identity, or
+   persistence. For a `QuarantinedPosting`, open a short unit of work solely to append one
+   `ScanObservation(outcome="quarantined", source_posting_id=None, posting_snapshot_id=None,
+   safe_error_code=...)` whose `external_id` is `"quarantine-" + sha256(raw_external_id)`. The raw
+   external ID is never persisted or logged for quarantined input. Then continue the page. Do not
+   create a source posting, snapshot, finding, lead, audit event, outbox event, or raw-content log.
 5. In one new unit of work per item, get/create source identity; append a snapshot only when the
    original content hash is new; append an observation every time; call `analyze_posting` only for a
    new snapshot; create a lead plus `JobLeadSourceLink` only when no link exists; otherwise copy only
@@ -1624,7 +1822,8 @@ Run:
 
 ```bash
 .venv/bin/pytest tests/integration/test_demo_scan.py tests/unit/test_posting_uow.py \
-  tests/unit/test_posting_sanitizer.py tests/unit/test_outbox_payloads.py -v
+  tests/unit/test_posting_sanitizer.py tests/unit/test_persisted_value_policy.py \
+  tests/unit/test_outbox_payloads.py -v
 ```
 
 Expected: all pass with no API key or network access.
@@ -1884,6 +2083,14 @@ def test_jobs_status_and_flat_status_share_workflow(runner, cli_env, demo_a_id):
     nested = runner.invoke(app, ["jobs", "status", demo_a_id, "reviewed", "--format", "json"])
     assert nested.exit_code == 0
     assert load_lead(demo_a_id).status is ApplicationStatus.REVIEWED
+
+
+def test_demo_reset_human_non_tty_requires_yes_without_prompt(runner, cli_env, monkeypatch):
+    scan_demo(runner)
+    monkeypatch.setattr("app.console.demo_commands.is_real_tty", lambda: False)
+    result = runner.invoke(app, ["demo", "reset"])
+    assert result.exit_code == 2
+    assert count_demo_postings() == 3
 ```
 
 - [ ] **Step 2: Run tests and confirm command groups are absent**
@@ -2065,7 +2272,9 @@ paths are reported as retained so the user can remove them manually. Non-demo/sh
 excluded from the plan. A failure injected after each model delete must roll back the entire graph.
 The constructor accepts an `after_delete: Callable[[str], None]` hook defaulting to a no-op solely
 for deterministic failure-injection tests.
-Human mode shows the preview and asks for confirmation; JSON/JSONL require `--yes` and never prompt.
+Human mode shows the preview and asks for confirmation only when both Click input and output streams
+are real TTYs. JSON/JSONL and human non-TTY invocations never prompt: they require `--yes` and
+otherwise return a usage/configuration error with a terse stderr instruction.
 
 - [ ] **Step 6: Register commands and stable machine output**
 
@@ -2109,6 +2318,7 @@ git commit -m "feat(cli): expose demo scan and job workflows"
 - Modify: `tests/unit/test_layer_boundaries.py`
 - Create: `tests/unit/test_review_queue.py`
 - Create: `tests/integration/test_console_review.py`
+- Create: `tests/integration/test_console_review_pty.py`
 - Create: `tests/integration/test_recruiter_console_smoke.py`
 - Modify: `README.md`
 
@@ -2117,7 +2327,7 @@ git commit -m "feat(cli): expose demo scan and job workflows"
 - Produces: `ReviewAction`, `ReviewItem`, `ReviewQueueService.queue/apply`, and the root
   `huntress review` command.
 
-- [ ] **Step 1: Write failing queue, non-interactive, and scripted-review tests**
+- [ ] **Step 1: Write failing queue, noninteractive, and real-TTY review tests**
 
 ```python
 def test_review_queue_places_demo_a_first(review_service):
@@ -2134,22 +2344,61 @@ def test_review_json_never_prompts(runner, cli_env, monkeypatch):
     assert len(json.loads(result.stdout)["data"]) == 3
 
 
-def test_scripted_review_marks_top_lead_reviewed(runner, cli_env):
+def test_review_human_non_tty_never_prompts(runner, cli_env, monkeypatch):
     scan_demo(runner)
-    result = runner.invoke(app, ["review"], input="reviewed\nquit\n")
+    monkeypatch.setattr("app.console.review_commands.is_real_tty", lambda: False)
+    result = runner.invoke(app, ["review"])
     assert result.exit_code == 0
-    assert load_demo_lead("demo-a").status is ApplicationStatus.REVIEWED
+    assert "reviewed" not in result.stdout.casefold()
+    assert load_demo_lead("demo-a").status is ApplicationStatus.NEW
 
 
 def test_review_queue_breaks_score_ties_by_newer_posting_then_first_seen(tied_review_service):
     assert [item.source_external_id for item in tied_review_service.queue()] == [
         "newer-posted", "newer-first-seen", "older-first-seen"
     ]
+
+
+def test_review_over_real_pty_marks_top_lead_reviewed(runner, cli_env):
+    scan_demo(runner)
+    result = run_huntress_in_pty(
+        ["review"], environment=cli_env, input_lines=("reviewed", "quit"), timeout_seconds=10
+    )
+    assert result.returncode == 0
+    assert load_demo_lead("demo-a").status is ApplicationStatus.REVIEWED
 ```
+
+`test_console_review_pty.py` must use a real pseudo-terminal rather than `CliRunner(input=...)`:
+
+```python
+def run_huntress_in_pty(
+    args: list[str], *, environment: Mapping[str, str], input_lines: tuple[str, ...],
+    timeout_seconds: int,
+) -> CompletedProcess[str]:
+    master_fd, slave_fd = pty.openpty()
+    process = subprocess.Popen(
+        [sys.executable, "-m", "app", *args], stdin=slave_fd, stdout=slave_fd, stderr=slave_fd,
+        env=dict(environment), text=False,
+    )
+    os.close(slave_fd)
+    try:
+        for line in input_lines:
+            os.write(master_fd, f"{line}\n".encode())
+        output = read_pty_until_exit(master_fd, process, timeout_seconds)
+    finally:
+        os.close(master_fd)
+    return CompletedProcess(process.args, process.returncode, output.decode(errors="replace"), "")
+```
+
+`read_pty_until_exit` uses `select.select` with the stated deadline, accumulates available bytes, and
+raises `pytest.fail` after terminating the child on timeout. The test invokes a fresh
+`python -m app review` process against the fixture's same database; this is the required real-TTY
+coverage. `CliRunner` remains limited to JSON/no-TTY behavior and command parsing.
 
 - [ ] **Step 2: Run tests and confirm guided review is absent**
 
-Run: `.venv/bin/pytest tests/unit/test_review_queue.py tests/integration/test_console_review.py -v`
+Run: `.venv/bin/pytest tests/unit/test_review_queue.py tests/integration/test_console_review.py \
+  tests/integration/test_console_review_pty.py -v`
 
 Expected: collection fails because `app.services.review_queue` does not exist.
 
@@ -2247,8 +2496,10 @@ does, rather than introducing a second scoring rule.
 
 For each queued item, render source/snapshot provenance, role/company, score/grade, component
 breakdown, matched/missing skills, red flags, resume variant, and a redacted posting excerpt. Prompt
-with the exact choices `reviewed`, `skip`, `packet`, `next`, `quit`. After an action, render its
-result and continue unless `quit` was selected. There is no submit or send choice.
+with the exact choices `reviewed`, `skip`, `packet`, `next`, `quit` only when `is_real_tty()` verifies
+both Click text streams report `isatty() is True`. After an action, render its result and continue
+unless `quit` was selected. There is no submit or send choice. A human non-TTY invocation renders the
+read-only queue and returns without prompting; users automate a transition with `huntress jobs status`.
 
 ```python
 @app.command("review")
@@ -2261,6 +2512,9 @@ def review_command(
     if output_format is not OutputFormat.HUMAN:
         emit("review.queue", [item.model_dump(mode="json") for item in service.queue()],
              output_format, no_color=no_color)
+        return
+    if not is_real_tty():
+        render_review_queue_read_only(service.queue(), no_color=no_color)
         return
     for item in service.queue():
         render_review_item(item, no_color=no_color)
@@ -2281,7 +2535,7 @@ def test_complete_offline_recruiter_walkthrough(runner, cli_env, no_network):
     queue = runner.invoke(app, ["review", "--format", "json"])
     assert [row["grade"] for row in json.loads(queue.stdout)["data"]] == ["A", "B", "D"]
 
-    reviewed = runner.invoke(app, ["review"], input="reviewed\nquit\n")
+    reviewed = runner.invoke(app, ["jobs", "status", "demo-a", "reviewed", "--format", "json"])
     assert reviewed.exit_code == 0
 
     second = runner.invoke(app, ["scan", "run", "--source", "demo", "--format", "json"])
@@ -2307,13 +2561,14 @@ Add this tested block to `README.md`:
 ```bash
 huntress demo reset
 huntress scan run --source demo --format json
-huntress review
+huntress review  # run from an interactive terminal to choose actions
 huntress jobs list
 huntress jobs show demo-a
 ```
 
 Explain that reset affects demo-owned records only, the first scan yields A/B/D examples, rerunning
-is idempotent, review can change status or draft a packet, and no command applies or sends anything.
+is idempotent, `review` is interactive only on a real terminal, and noninteractive workflows use
+`jobs status`; no command applies or sends anything.
 
 - [ ] **Step 8: Run focused and full verification**
 
@@ -2338,7 +2593,8 @@ no model/schema drift.
 ```bash
 git add app/services/review_queue.py app/console/review_commands.py app/cli.py README.md \
   tests/unit/test_review_queue.py tests/unit/test_layer_boundaries.py \
-  tests/integration/test_console_review.py tests/integration/test_recruiter_console_smoke.py
+  tests/integration/test_console_review.py tests/integration/test_console_review_pty.py \
+  tests/integration/test_recruiter_console_smoke.py
 git commit -m "feat(cli): add guided recruiter demo workflow"
 ```
 
