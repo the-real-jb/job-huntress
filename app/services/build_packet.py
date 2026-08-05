@@ -34,12 +34,14 @@ left to chance:
   branching so the derived recommendation matches what detection would say
   today, without a schema migration this task was not scoped to make.
 - Export path: `packet_filename` (in `app.documents.application_packet`)
-  slugs `job.company` and `job.role_title`. `app.parsing.job_parser` never
-  populates `company`, so every filename this loop produces degenerates to
-  `{date}_unknown-company_{role-slug}_application-packet.md` -- and role
-  titles repeat constantly ("QA Automation Engineer" is common), so two
-  different leads exported on the same day can collide onto the exact same
-  path and silently overwrite each other on disk while both
+  slugs `job.company` and `job.role_title`. `app.parsing.job_parser` only
+  populates `company` for two narrow, structured forms (a labelled line or
+  a `<Company> — <City>, <ST>` line), so a posting without either still
+  degenerates to `{date}_unknown-company_{role-slug}_application-packet.md`
+  -- and role titles repeat constantly ("QA Automation Engineer" is
+  common), so two different leads exported on the same day can still
+  collide onto the exact same path and silently overwrite each other on
+  disk while both
   `ApplicationPacketRow.export_path` rows keep pointing at the one
   surviving file. `generate_packet` exports into a per-lead subdirectory
   (`output_dir / lead.id`) so the mandated `YYYY-MM-DD_company_role_
@@ -188,11 +190,11 @@ def generate_packet(
         resume_path=resume_path,
     )
     # Export into a per-lead subdirectory: `packet_filename` slugs
-    # `job.company` (always None, per `app.parsing.job_parser`) and
-    # `job.role_title` (frequently repeated, e.g. "QA Automation
-    # Engineer"), so two distinct leads exported on the same day can
-    # otherwise produce the exact same filename and silently overwrite
-    # each other. See the module docstring.
+    # `job.company` (`None` whenever `app.parsing.job_parser` could not
+    # confidently extract one) and `job.role_title` (frequently repeated,
+    # e.g. "QA Automation Engineer"), so two distinct leads exported on the
+    # same day can otherwise produce the exact same filename and silently
+    # overwrite each other. See the module docstring.
     path = export_packet(content, output_dir / lead.id)
 
     repo.add_packet(

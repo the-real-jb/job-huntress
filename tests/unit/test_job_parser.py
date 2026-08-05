@@ -35,46 +35,165 @@ def test_role_title_defaults_to_first_nonempty_line():
     assert job.role_title == "AI Quality Engineer"
 
 
-def test_company_is_never_extracted_and_always_noted():
-    """`parse_job` never attempts company extraction. There is no reliable
-
-    rules-based signal for it, and guessing would produce worse data than a
-    null. A note must always be present so downstream consumers (e.g. a
-    later red-flag check) can distinguish "never attempted" from "attempted
-    and failed" -- structurally, via `attempted=False`, not by reading the
-    free-text `reason`.
+def test_company_is_extracted_from_the_separator_form_on_line_two():
+    """`POSTING`'s second line ("Acme Analytics - Charlotte, NC") is the
+    `<Company> - <City>, <ST>` structured form `_extract_company` now
+    trusts, verified by reusing `parse_location` on the remainder. No note
+    is recorded, exactly like a `location`/`compensation`/`role_title`
+    field that was successfully found.
     """
     job = parse_job(RawSource(source="manual", raw_text=POSTING), load_rules())
-    assert job.company is None
-    company_notes = [note for note in job.extraction_notes if note.field == "company"]
-    assert len(company_notes) == 1
-    assert company_notes[0].attempted is False
+    assert job.company == "Acme Analytics"
+    assert not any(note.field == "company" for note in job.extraction_notes)
 
 
-def test_attempted_defaults_to_true_for_fields_that_were_looked_for():
-    """`location`, `compensation`, and `role_title` reflect a genuine lookup
+def test_attempted_defaults_to_true_for_every_field_that_was_looked_for():
+    """`location`, `compensation`, `role_title`, and now `company` all
 
-    that came up empty, so their notes must carry `attempted=True` (the
-    `ExtractionNote` default) -- structurally distinct from `company`'s
-    `attempted=False`.
+    reflect a genuine lookup that came up empty on empty input, so their
+    notes must all carry `attempted=True` (the `ExtractionNote` default).
+    `company` no longer gets the structurally distinct `attempted=False`
+    "never even looked" note that a bare, unstructured prose company name
+    still correctly gets skipped for -- see the module docstring.
     """
     job = parse_job(RawSource(source="manual", raw_text=""), load_rules())
-    looked_for = {"location", "compensation", "role_title"}
+    looked_for = {"location", "compensation", "role_title", "company"}
+    seen = set()
     for note in job.extraction_notes:
         if note.field in looked_for:
             assert note.attempted is True
-        elif note.field == "company":
-            assert note.attempted is False
+            seen.add(note.field)
+    assert seen == looked_for
 
 
-def test_company_note_present_even_when_everything_else_is_found():
-    """The company note fires unconditionally. It is not gated on any
+def test_company_note_absent_when_a_company_is_actually_found():
+    """Unlike the old "always None, always noted" design, a note is only
 
-    other field being missing, since it reflects a design decision (never
-    extract company), not an extraction failure.
+    recorded on genuine failure -- exactly the same convention as
+    `location`, `compensation`, and `role_title`.
     """
     job = parse_job(RawSource(source="manual", raw_text=POSTING), load_rules())
-    assert any(note.field == "company" for note in job.extraction_notes)
+    assert job.company is not None
+    assert not any(note.field == "company" for note in job.extraction_notes)
+
+
+def test_company_note_present_when_extraction_genuinely_fails():
+    text = "Senior QA Engineer\nSome unstructured prose with no company signal.\n"
+    job = parse_job(RawSource(source="manual", raw_text=text), load_rules())
+    assert job.company is None
+    company_notes = [note for note in job.extraction_notes if note.field == "company"]
+    assert len(company_notes) == 1
+    assert company_notes[0].attempted is True
+
+
+class TestCompanyExtraction:
+    """Covers the two structured forms `_extract_company` trusts, the
+
+    reject cases that must fall through rather than accept a wrong value,
+    and the `None` fallback for unstructured prose.
+    """
+
+    def test_labelled_company_line(self):
+        text = "Senior QA Engineer\nCompany: Acme Corp\nRemote. $70/hr.\n"
+        job = parse_job(RawSource(source="manual", raw_text=text), load_rules())
+        assert job.company == "Acme Corp"
+
+    def test_labelled_line_is_case_insensitive_and_accepts_synonyms(self):
+        for label in ("company", "COMPANY", "Employer", "organization", "Organization"):
+            text = f"Senior QA Engineer\n{label}: Acme Corp\nRemote. $70/hr.\n"
+            job = parse_job(RawSource(source="manual", raw_text=text), load_rules())
+            assert job.company == "Acme Corp", label
+
+    def test_separator_form_with_hyphen(self):
+        text = "Senior QA Engineer\nAcme Corp - Charlotte, NC\nHybrid.\n"
+        job = parse_job(RawSource(source="manual", raw_text=text), load_rules())
+        assert job.company == "Acme Corp"
+
+    def test_separator_form_with_em_dash(self):
+        text = "Senior QA Engineer\nAcme Corp — Charlotte, NC\nHybrid.\n"
+        job = parse_job(RawSource(source="manual", raw_text=text), load_rules())
+        assert job.company == "Acme Corp"
+
+    def test_separator_form_with_en_dash(self):
+        text = "Senior QA Engineer\nAcme Corp – Charlotte, NC\nHybrid.\n"
+        job = parse_job(RawSource(source="manual", raw_text=text), load_rules())
+        assert job.company == "Acme Corp"
+
+    def test_separator_form_tolerates_trailing_content_after_the_location(self):
+        text = "Senior QA Engineer\nAcme Corp - Charlotte, NC (Hybrid)\n"
+        job = parse_job(RawSource(source="manual", raw_text=text), load_rules())
+        assert job.company == "Acme Corp"
+
+    def test_bare_unspaced_hyphen_is_not_treated_as_a_separator(self):
+        """A hyphen with no surrounding spaces shows up constantly inside
+
+        ordinary words/ranges ("end-to-end", "$70-90/hr") and must not be
+        mistaken for the company/location separator.
+        """
+        text = "Senior QA Engineer\nEnd-to-end platform, Charlotte, NC\n"
+        job = parse_job(RawSource(source="manual", raw_text=text), load_rules())
+        assert job.company is None
+
+    def test_rejects_a_candidate_that_is_the_role_title(self):
+        """A separator match whose "before" half is exactly the role title
+
+        (some boards repeat the title on a second, "Title - City, ST" line)
+        is not a company line -- fall through to None rather than accept
+        it.
+        """
+        text = "Senior QA Engineer\nSenior QA Engineer - Charlotte, NC\nMore details.\n"
+        job = parse_job(RawSource(source="manual", raw_text=text), load_rules())
+        assert job.company is None
+
+    def test_rejects_a_cta_line_as_a_labelled_company_value(self):
+        text = "Company: Apply Now\nSenior QA Engineer\n"
+        job = parse_job(RawSource(source="manual", raw_text=text), load_rules())
+        assert job.company is None
+
+    def test_rejects_a_candidate_that_is_itself_a_location(self):
+        """If the text before the separator itself parses as a city/state,
+
+        it is not a company name -- even though the text after the
+        separator also happens to parse as one.
+        """
+        text = "Senior QA Engineer\nCharlotte, NC - Atlanta, GA\n"
+        job = parse_job(RawSource(source="manual", raw_text=text), load_rules())
+        assert job.company is None
+
+    def test_falls_back_to_labelled_form_when_separator_form_would_misfire(self):
+        """When both forms are present, the labelled line wins -- it is the
+
+        stronger, unambiguous signal.
+        """
+        text = (
+            "Senior QA Engineer\n"
+            "Company: Acme Corp\n"
+            "Some Other Line - Charlotte, NC\n"
+        )
+        job = parse_job(RawSource(source="manual", raw_text=text), load_rules())
+        assert job.company == "Acme Corp"
+
+    def test_no_structured_signal_leaves_company_none(self):
+        """A leading company-banner line with no label and no location
+
+        pairing is exactly the unbounded-prose case this module
+        deliberately does not guess at (mirrors `_first_line`'s documented
+        limitation for the same input shape).
+        """
+        text = "Acme Analytics\nSenior QA Engineer\nHybrid role in Charlotte.\n"
+        job = parse_job(RawSource(source="manual", raw_text=text), load_rules())
+        assert job.company is None
+
+    def test_separator_form_is_only_scanned_on_early_lines(self):
+        """The separator form is bounded to the posting's header block, not
+
+        the entire body -- a coincidental "X - City, ST"-shaped line deep
+        in the description must not be mistaken for the company line.
+        """
+        filler = "\n".join(f"Bullet point number {i} about the role." for i in range(10))
+        text = f"Senior QA Engineer\n{filler}\nNot The Company - Charlotte, NC\n"
+        job = parse_job(RawSource(source="manual", raw_text=text), load_rules())
+        assert job.company is None
 
 
 def test_description_raw_preserved_byte_for_byte():
