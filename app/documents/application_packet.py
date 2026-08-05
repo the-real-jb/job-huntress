@@ -38,7 +38,9 @@ from pathlib import Path
 from pydantic import BaseModel, Field
 
 from app.documents.cover_letter_generator import generate_cover_letter
+from app.documents.enrichment_pipeline import generate_enriched_cover_letter
 from app.documents.recruiter_message_generator import generate_recruiter_message
+from app.documents.resume_loader import DEFAULT_RESUME_PATH, load_candidate_resume_json
 from app.documents.templates import TEMPLATE_ENV
 from app.domain.job import ParsedJob
 from app.domain.scoring import FitResult, RedFlagResult
@@ -72,8 +74,59 @@ class PacketContent(BaseModel):
     recruiter_message: str
     cover_letter: str | None = None
     enhancement: LLMEnhancement = Field(default_factory=LLMEnhancement)
+    # Populated only when `build_packet(..., enrich=True)`: the research
+    # checklist from `CompanyReconOutput.information_needed`, threaded
+    # through `app.documents.enrichment_pipeline.EnrichmentResult` -- see
+    # that module's docstring for why this must not be dropped. Empty when
+    # enrichment was not requested, unavailable, or produced nothing to
+    # verify.
+    information_needed: list[str] = Field(default_factory=list)
+    # Set only when `enrich=True` and enrichment did not succeed (no LLM
+    # configured, no résumé file found, no company name known, or any
+    # pipeline stage failed) -- explains *why* to a user who asked for it,
+    # rather than silently producing an ordinary packet with no
+    # explanation. `None` when enrichment was not requested or it
+    # succeeded.
+    enrichment_note: str | None = None
     follow_up_date: date
     created_at: datetime = Field(default_factory=datetime.now)
+
+
+def _run_enrichment(
+    job: ParsedJob, provider: LLMProvider, resume_path: Path | None
+) -> tuple[str | None, list[str], str | None]:
+    """Attempt the optional recon-aware enrichment pipeline.
+
+    Returns `(cover_letter, information_needed, note)`. Never raises: every
+    way enrichment can fail to run (no company name known, no résumé file
+    on disk, no LLM configured, or any pipeline stage failing) is reported
+    back as a human-readable `note` with `cover_letter=None` and
+    `information_needed=[]`, so `build_packet` can still assemble an
+    ordinary packet -- the no-API-key guarantee this project makes
+    everywhere else applies to `--enrich` too.
+    """
+    if not job.company:
+        return None, [], (
+            "Enrichment unavailable: this job has no company name on file, so a "
+            "company-recon-aware cover letter and research checklist could not be drafted."
+        )
+
+    resume_json = load_candidate_resume_json(resume_path)
+    if resume_json is None:
+        target = resume_path or DEFAULT_RESUME_PATH
+        return None, [], (
+            f"Enrichment unavailable: no résumé file found at {target} -- see the README for "
+            "how to add one. The rest of this packet is unaffected."
+        )
+
+    result = generate_enriched_cover_letter(job.description_raw, job.company, resume_json, provider)
+    if result is None:
+        return None, [], (
+            "Enrichment unavailable: no LLM is configured, or the enrichment pipeline could "
+            "not complete. The rest of this packet is unaffected."
+        )
+
+    return result.cover_letter, result.information_needed, None
 
 
 def build_packet(
@@ -85,6 +138,8 @@ def build_packet(
     provider: LLMProvider,
     created_on: date | None = None,
     include_cover_letter: bool = False,
+    enrich: bool = False,
+    resume_path: Path | None = None,
 ) -> PacketContent:
     created = created_on or date.today()
     variant = next(v for v in variants if v.id == choice.variant_id)
@@ -99,6 +154,20 @@ def build_packet(
     cover_letter = (
         generate_cover_letter(job, variant, provider) if include_cover_letter else None
     )
+
+    information_needed: list[str] = []
+    enrichment_note: str | None = None
+    if enrich:
+        # A successful recon-aware letter supersedes the plain one above --
+        # it is strictly more tailored -- regardless of whether
+        # `include_cover_letter` was also set. On any kind of unavailability
+        # the plain letter (or lack of one) from above is left untouched and
+        # only `enrichment_note` explains what did not happen.
+        enriched_letter, information_needed, enrichment_note = _run_enrichment(
+            job, provider, resume_path
+        )
+        if enriched_letter is not None:
+            cover_letter = enriched_letter
 
     # See the module docstring: the *date* of `created_at` must always
     # match `created`, the same anchor `follow_up_date` is computed from,
@@ -117,6 +186,8 @@ def build_packet(
         recruiter_message=generate_recruiter_message(job, fit, variant, provider),
         cover_letter=cover_letter,
         enhancement=enhancement,
+        information_needed=information_needed,
+        enrichment_note=enrichment_note,
         follow_up_date=business_days_after(created, FOLLOW_UP_BUSINESS_DAYS),
         created_at=created_at,
     )
@@ -140,6 +211,8 @@ def render_packet(content: PacketContent) -> str:
         weak_points=content.enhancement.weak_points,
         recruiter_message=content.recruiter_message,
         cover_letter=content.cover_letter,
+        information_needed=content.information_needed,
+        enrichment_note=content.enrichment_note,
         follow_up_date=content.follow_up_date.isoformat(),
         created_at=content.created_at.strftime("%Y-%m-%d %H:%M"),
     )

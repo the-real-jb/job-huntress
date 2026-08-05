@@ -65,6 +65,27 @@ No red flags detected.
 {{ cover_letter }}
 {% endif %}
 
+{% if enrichment_note or information_needed %}
+## Enrichment
+
+{% if enrichment_note %}
+{{ enrichment_note }}
+{% else %}
+The cover letter and checklist below draw on the LLM's general training-data knowledge of this
+company, not live research -- verify anything you rely on before you send this.
+{% endif %}
+{% if information_needed %}
+
+### Research Checklist
+
+Verify these yourself before you apply -- the LLM could not confirm them from training data:
+
+{% for item in information_needed %}
+- [ ] {{ item }}
+{% endfor %}
+{% endif %}
+{% endif %}
+
 ## Manual Application Checklist
 
 - [ ] Review every generated line above for factual accuracy

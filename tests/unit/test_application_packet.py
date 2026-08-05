@@ -1,4 +1,7 @@
 from datetime import date
+from pathlib import Path
+
+from pydantic import BaseModel
 
 from app.documents.application_packet import (
     build_packet,
@@ -6,11 +9,14 @@ from app.documents.application_packet import (
     packet_filename,
     render_packet,
 )
+from app.documents.company_recon import CompanyReconOutput
+from app.documents.jd_parser import JDParserOutput
 from app.documents.resume_variant_selector import load_variants, select_variant
 from app.domain.enums import Grade, RiskLevel
 from app.domain.job import ParsedJob
 from app.domain.scoring import ComponentScore, FitResult, RedFlagResult
-from app.llm.provider import NullProvider
+from app.domain.variants import LLMEnhancement
+from app.llm.provider import LLMUnavailable, NullProvider
 
 JOB = ParsedJob(
     role_title="AI Quality & Governance Engineer", company="Right Skale",
@@ -207,3 +213,162 @@ def test_runner_up_line_does_not_swallow_blank_line_before_next_header():
     )
     rendered = render_packet(content)
     assert f"Runner-up: {choice.runner_up}\n\n## Tailored Summary" in rendered
+
+
+# --- `--enrich` wiring (item 4/5): a research checklist the user works
+# through before applying, plus a recon-aware cover letter, both degrading
+# to a clear note rather than an error or a stack trace. ---
+
+RESUME_JSON = '{"name": "JB", "skills": ["Python", "Playwright"]}'
+
+PARSED_JD = JDParserOutput(
+    role_title="AI Quality & Governance Engineer",
+    seniority_level="Senior",
+    work_model="Hybrid",
+    salary_range=None,
+    industry_domain="Fintech",
+    core_responsibilities=["Own AI governance testing"],
+    must_have_skills=["LLM evaluation"],
+    nice_to_have_skills=[],
+    years_experience_required=None,
+    cultural_values_mentioned=[],
+    benefits_and_perks=[],
+    clearance_or_visa_requirements=None,
+)
+
+COMPANY_RECON = CompanyReconOutput(
+    mission_and_value_prop="No reliable information available",
+    mission_and_value_prop_basis="no information available",
+    culture_and_environment="No reliable information available",
+    culture_and_environment_basis="no information available",
+    information_needed=["Confirm most recent funding round", "Check current Glassdoor rating"],
+)
+
+
+class SucceedingEnrichmentProvider:
+    """Fakes only the LLM boundary; drives the real enrichment pipeline
+    (`app.documents.enrichment_pipeline`) through every stage."""
+
+    def complete_structured(self, prompt: str, schema: type[BaseModel]) -> BaseModel:
+        if schema is JDParserOutput:
+            return PARSED_JD
+        if schema is CompanyReconOutput:
+            return COMPANY_RECON
+        if schema is LLMEnhancement:
+            # build_packet's own (separate) enhancement step; not used by
+            # `--enrich`, but always called regardless of it.
+            raise LLMUnavailable("not exercised by these tests")
+        raise AssertionError(f"unexpected schema: {schema}")
+
+    def complete_text(self, prompt: str) -> str:
+        return "Recon-aware tailored cover-letter draft"
+
+
+def _build_enriched(**overrides):
+    variants = load_variants()
+    kwargs = dict(
+        job=JOB, fit=FIT, variants=variants,
+        choice=select_variant(JOB, FIT, variants),
+        red_flags=RedFlagResult(),
+        provider=NullProvider(),
+        created_on=date(2026, 8, 1),
+        enrich=True,
+    )
+    kwargs.update(overrides)
+    return build_packet(**kwargs)
+
+
+def test_enrich_false_never_renders_the_enrichment_section():
+    """The default packet (no `--enrich`) must render identically to
+    before this feature existed -- no "Enrichment" heading at all, even
+    though `PacketContent` now always carries the (empty) fields."""
+    rendered = render_packet(build())
+    assert "## Enrichment" not in rendered
+    assert "Research Checklist" not in rendered
+
+
+def test_enrich_with_no_llm_configured_degrades_to_a_note_not_an_error(tmp_path: Path):
+    """The core no-API-key guarantee extended to `--enrich`: with
+    `NullProvider` (no key), the packet still builds -- no exception, no
+    missing return value -- and simply explains why enrichment did not run."""
+    resume_path = tmp_path / "resume.json"
+    resume_path.write_text(RESUME_JSON)
+
+    content = _build_enriched(provider=NullProvider(), resume_path=resume_path)
+
+    assert content.enrichment_note is not None
+    assert content.information_needed == []
+    rendered = render_packet(content)
+    assert "## Enrichment" in rendered
+    assert content.enrichment_note in rendered
+
+
+def test_enrich_with_no_company_name_degrades_to_a_note_naming_the_reason():
+    job = ParsedJob(
+        role_title="SDET", company=None, description_raw="r", description_clean="c",
+    )
+    fit = FitResult(total=50, grade=Grade.C, components=[])
+    variants = load_variants()
+    choice = select_variant(job, fit, variants)
+
+    content = build_packet(
+        job=job, fit=fit, variants=variants, choice=choice,
+        red_flags=RedFlagResult(), provider=SucceedingEnrichmentProvider(),
+        created_on=date(2026, 8, 1), enrich=True,
+    )
+
+    assert content.enrichment_note is not None
+    assert "company name" in content.enrichment_note.lower()
+    assert content.information_needed == []
+
+
+def test_enrich_with_missing_resume_file_degrades_to_a_note_naming_the_path(tmp_path: Path):
+    missing_path = tmp_path / "does-not-exist.json"
+
+    content = _build_enriched(provider=SucceedingEnrichmentProvider(), resume_path=missing_path)
+
+    assert content.enrichment_note is not None
+    assert str(missing_path) in content.enrichment_note
+    assert content.information_needed == []
+
+
+def test_enrich_success_supersedes_the_plain_cover_letter_and_surfaces_the_checklist(
+    tmp_path: Path,
+):
+    resume_path = tmp_path / "resume.json"
+    resume_path.write_text(RESUME_JSON)
+
+    content = _build_enriched(
+        provider=SucceedingEnrichmentProvider(),
+        resume_path=resume_path,
+        include_cover_letter=True,
+    )
+
+    assert content.enrichment_note is None
+    assert content.cover_letter == "Recon-aware tailored cover-letter draft"
+    assert content.information_needed == COMPANY_RECON.information_needed
+
+    rendered = render_packet(content)
+    assert "## Cover Letter" in rendered
+    assert "Recon-aware tailored cover-letter draft" in rendered
+    assert "### Research Checklist" in rendered
+    for item in COMPANY_RECON.information_needed:
+        assert item in rendered
+
+
+def test_enrich_success_without_cover_letter_flag_still_uses_the_recon_aware_letter(
+    tmp_path: Path,
+):
+    """`--enrich` alone (without `--cover-letter`) still drafts the
+    recon-aware letter -- the whole point of asking for enrichment is to get
+    the tailored letter and checklist, not just the checklist."""
+    resume_path = tmp_path / "resume.json"
+    resume_path.write_text(RESUME_JSON)
+
+    content = _build_enriched(
+        provider=SucceedingEnrichmentProvider(),
+        resume_path=resume_path,
+        include_cover_letter=False,
+    )
+
+    assert content.cover_letter == "Recon-aware tailored cover-letter draft"

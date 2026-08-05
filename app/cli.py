@@ -3,6 +3,8 @@ import sys
 from datetime import date
 from pathlib import Path
 
+from alembic.util.exc import CommandError
+
 from app.config.settings import Settings
 from app.domain.enums import ApplicationStatus
 from app.ingest.job_url_parser import FetchBlocked, ThinExtraction, import_from_url
@@ -14,6 +16,7 @@ from app.services.build_packet import generate_packet
 from app.services.import_job import import_and_score
 from app.services.score_job import rescore
 from app.tracker.db import create_engine_for, init_db, session_scope
+from app.tracker.migrations import DatabasePermissionsError
 from app.tracker.repository import JobRepository
 from app.tracker.status_manager import transition
 
@@ -36,6 +39,16 @@ def build_parser() -> argparse.ArgumentParser:
     packet = sub.add_parser("packet", help="Generate an application packet")
     packet.add_argument("--job-id", required=True)
     packet.add_argument("--cover-letter", action="store_true")
+    packet.add_argument(
+        "--enrich",
+        action="store_true",
+        help=(
+            "Draft a company-recon-aware cover letter and a research checklist with the LLM. "
+            "Degrades to the ordinary packet plus a note (never an error) when no API key is "
+            "configured, no résumé file is found at data/resumes/resume.json, or the company "
+            "name is not known for this job."
+        ),
+    )
 
     listing = sub.add_parser("list", help="List stored jobs")
     listing.add_argument("--status", choices=[s.value for s in ApplicationStatus])
@@ -59,8 +72,22 @@ def main(argv: list[str] | None = None) -> int:
     settings = Settings()
     configure_logging(settings.log_level)
 
-    engine = create_engine_for(settings)
-    init_db(engine)
+    try:
+        engine = create_engine_for(settings)
+        init_db(engine)
+    except DatabasePermissionsError as exc:
+        print(
+            f"Cannot use SQLite data directory or database at {settings.data_dir}: {exc}",
+            file=sys.stderr,
+        )
+        return 1
+    except CommandError as exc:
+        # A raw Alembic traceback is not something a CLI user should ever
+        # see -- this is a migration/config problem, not something the
+        # user's job data caused, so it is reported the same clean way as
+        # the permissions error above rather than propagating.
+        print(f"Database migration failed: {exc}", file=sys.stderr)
+        return 1
     provider = get_provider(settings)
     rules = load_rules()
 
@@ -106,6 +133,8 @@ def main(argv: list[str] | None = None) -> int:
                     provider,
                     settings.data_dir / "application_packets",
                     include_cover_letter=args.cover_letter,
+                    enrich=args.enrich,
+                    resume_path=settings.data_dir / "resumes" / "resume.json",
                 )
             except KeyError as exc:
                 print(str(exc), file=sys.stderr)

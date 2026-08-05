@@ -175,7 +175,7 @@ def test_create_engine_for_skips_path_creation_for_non_sqlite_url():
         _env_file=None, database_url="postgresql://user:pass@localhost/db"
     )
     with (
-        patch("app.tracker.db.Path.mkdir") as mock_mkdir,
+        patch("app.tracker.migrations.Path.mkdir") as mock_mkdir,
         patch("app.tracker.db.create_engine") as mock_create_engine,
     ):
         create_engine_for(settings)

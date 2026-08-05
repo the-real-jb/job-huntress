@@ -15,3 +15,14 @@ data/job_posts/
 data/resumes/
 !data/**/.gitkeep
 .superpowers/
+conductor/
+.DS_Store
+
+# Real résumé PII (owner's name, email, city, LinkedIn) that was committed
+# by mistake and is being purged from git history in a separate step.
+# Nothing in app/ references either path -- see app/documents/resume_loader.py
+# for the gitignored runtime replacement (data/resumes/resume.json, above).
+# Listed here so neither can be re-added by accident once the history purge
+# untracks them.
+app/documents/resume_template.json
+app/documents/assets/

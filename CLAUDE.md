@@ -4,7 +4,8 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Status
 
-This project is pre-implementation. The spec and implementation plan exist; no application code has been written yet.
+Phase 1 is implemented: the CLI, all seven commands, the deterministic parsing/scoring engine, and
+the optional LLM-backed enrichment layer are in place and covered by the test suite (see `tests/`).
 
 - **Spec:** `docs/superpowers/specs/2026-08-01-job-huntress-mvp-design.md`
 - **Implementation plan:** `docs/superpowers/plans/2026-08-01-job-huntress-mvp.md` (task-by-task with TDD steps)
@@ -31,7 +32,7 @@ mypy --strict app/
 # Run the CLI
 python -m app ingest --file job_post.txt
 python -m app score --job-id JOB_ID
-python -m app packet --job-id JOB_ID [--cover-letter]
+python -m app packet --job-id JOB_ID [--cover-letter] [--enrich]
 python -m app list --status apply_now
 python -m app followups --due
 python -m app export --job-id JOB_ID
