@@ -5,6 +5,7 @@ from app.domain.enums import Grade
 from app.domain.job import ParsedJob
 from app.domain.scoring import ComponentScore, FitResult
 from app.llm.provider import LLMUnavailable, NullProvider
+from app.scoring.scoring_rules import load_rules
 
 
 class FakeProvider:
@@ -151,6 +152,74 @@ def test_top_matches_respects_limit_exactly():
     assert top_matches(fit, limit=2) == ["a", "b"]
     assert top_matches(fit, limit=5) == ["a", "b", "c", "d", "e"]
     assert top_matches(fit, limit=10) == ["a", "b", "c", "d", "e"]
+
+
+# --- Capability preference (item: no more "deepeval" beating "hallucination"
+# purely because it sorts first alphabetically) ---
+
+
+def test_top_matches_prefers_capability_terms_over_bare_product_names():
+    """Within a single component, a term already judged a *direct* target
+
+    match by the scoring config (`ai_direct_match`) must be preferred over
+    a bare product/library name that merely happens to sort earlier
+    alphabetically. "deepeval" is a library, not a reason a role stood
+    out; "hallucination" is a strong, direct-match signal and must win a
+    size-limited top-matches list."""
+    rules = load_rules()
+    fit = FitResult(
+        total=20, grade=Grade.A,
+        components=[
+            ComponentScore(
+                name="ai_llm", awarded=20, possible=20, reason="direct",
+                matched_terms=["deepeval", "drift detection", "hallucination"],
+            ),
+        ],
+    )
+    assert top_matches(fit, rules=rules, limit=1) == ["hallucination"]
+
+
+def test_top_matches_without_rules_keeps_original_alphabetical_order():
+    """`rules` is optional and defaults to no preference: a caller
+
+    exercising pure ranking/limit behavior in isolation (as the other
+    tests in this module do) keeps getting each component's terms in
+    their original order."""
+    fit = FitResult(
+        total=20, grade=Grade.A,
+        components=[
+            ComponentScore(
+                name="ai_llm", awarded=20, possible=20, reason="direct",
+                matched_terms=["deepeval", "hallucination"],
+            ),
+        ],
+    )
+    assert top_matches(fit, limit=1) == ["deepeval"]
+
+
+def test_recruiter_message_template_fallback_leads_with_a_capability_not_a_tool_name():
+    """End-to-end through the template fallback path (no LLM configured,
+
+    `rules` not explicitly passed -- `generate_recruiter_message` must
+    default to the real on-disk config): the "stood out because it
+    combines ..." sentence must lead with a real signal, not a bare
+    library name that only wins alphabetically."""
+    job = ParsedJob(
+        role_title="AI Quality Engineer", company="Acme",
+        description_raw="r", description_clean="c",
+        matched_skills={"ai_llm": ["deepeval", "hallucination", "drift detection"]},
+    )
+    fit = FitResult(
+        total=20, grade=Grade.A,
+        components=[
+            ComponentScore(
+                name="ai_llm", awarded=20, possible=20, reason="direct",
+                matched_terms=["deepeval", "hallucination", "drift detection"],
+            ),
+        ],
+    )
+    message = generate_recruiter_message(job, fit, load_variants()[0], NullProvider())
+    assert message.index("hallucination") < message.index("deepeval")
 
 
 def test_top_matches_tie_break_is_stable_component_order_not_arbitrary():

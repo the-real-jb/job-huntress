@@ -69,15 +69,36 @@ def test_clean_posting_has_no_flags():
 # --- Company-flag suppression (required deviation from the brief) ---
 
 
-def test_real_parse_job_output_does_not_carry_spurious_company_flag():
-    """`parse_job` never attempts company extraction -- every rules-parsed
-    job has `company is None` plus an ExtractionNote(field="company",
-    attempted=False). The missing-company flag must not fire for this
-    case, or it would fire on 100% of postings."""
+def test_real_parse_job_output_flags_missing_company_when_genuinely_not_found():
+    """`parse_job` now genuinely attempts company extraction (a labelled
+
+    `Company:` line, or a `<Company> — <City>, <ST>` line -- see
+    `app.parsing.job_parser`). This posting has neither, so extraction
+    fails and the resulting `ExtractionNote` carries the default
+    `attempted=True` -- a real, failed attempt -- so the missing-company
+    flag must correctly fire, not be suppressed.
+    """
     job = parse_job(
         RawSource(source="manual", raw_text="Senior SDET. Remote. $70/hr."), load_rules()
     )
     assert job.company is None
+    result = detect_red_flags(job, NEUTRAL_FIT, load_rules())
+    assert any("company" in f.lower() for f in result.red_flags)
+
+
+def test_real_parse_job_output_does_not_flag_company_when_actually_found():
+    """The flag must not fire unconditionally on every `parse_job` output
+
+    -- only on the subset where extraction genuinely failed. A posting
+    with a real labelled `Company:` line must not trip it."""
+    job = parse_job(
+        RawSource(
+            source="manual",
+            raw_text="Senior SDET\nCompany: Acme Corp\nRemote. $70/hr.",
+        ),
+        load_rules(),
+    )
+    assert job.company == "Acme Corp"
     result = detect_red_flags(job, NEUTRAL_FIT, load_rules())
     assert not any("company" in f.lower() for f in result.red_flags)
 

@@ -9,14 +9,28 @@ normalizes the posting text for display, and `_first_line` derives a
 lines -- see its docstring). An `ExtractionNote` is recorded for every
 field the rules engine could not fill in.
 
-Company is deliberately never extracted here. Unlike a CTA line, a company
-name is drawn from an unbounded vocabulary with no reliable rules-based
-signal, and guessing produces worse data than a null -- so `company` is
-always `None` and always carries a note with `attempted=False`, marking it
-structurally distinct from a field that was looked for and not found. A
-later red-flag check relies on that distinction so it does not raise a
-spurious flag on every single job; filling `company` in is left to the LLM
-enhancement layer or manual entry.
+Company extraction is deliberately narrow. A company name floating in
+free-form prose is drawn from an unbounded vocabulary with no reliable
+rules-based signal, and guessing there produces worse data than a null --
+that case is intentionally left unattempted, exactly like `_first_line`'s
+documented refusal to detect a leading company-banner line. But two
+*structured* forms are exactly as reliable as the `Location:` line this
+module already trusts, because real postings emit them constantly:
+
+- a labelled line (`Company:`, `Employer:`, `Organization:`), and
+- the common `<Company> — <City>, <ST>` / `<Company> - <City>, <ST>`
+  second-line form, verified by reusing `parse_location` on the remainder
+  rather than guessing from shape alone.
+
+`_extract_company` attempts both, in that order, on the early lines of the
+posting, and rejects a candidate that is obviously not a company (a CTA
+line, the role title itself, or something `parse_location` would treat as
+a place). When neither form matches confidently, `company` stays `None`
+and an `ExtractionNote` records the (genuine, failed) attempt -- the same
+`attempted=True` shape as a missing `location` or `compensation`, not the
+structurally distinct "never attempted" case `ExtractionNote.attempted`
+exists to model. A wrong company name is worse than none: it would land in
+the packet header, the export filename, and the dedupe key.
 """
 
 import re
@@ -32,11 +46,11 @@ from app.scoring.scoring_rules import ScoringRules
 _WHITESPACE = re.compile(r"[ \t]+")
 _BLANK_LINES = re.compile(r"\n{3,}")
 
-_COMPANY_NOTE_REASON = (
-    "company is never extracted by the rules engine -- no reliable "
-    "rules-based signal exists, and guessing would produce worse data "
-    "than a null; not attempted here, deferred to the LLM enhancement "
-    "layer or manual entry"
+_COMPANY_NOT_FOUND_REASON = (
+    "no labelled 'Company:'/'Employer:'/'Organization:' line and no "
+    "'<Company> - <City>, <ST>' pattern found on an early line -- a "
+    "company name floating in unstructured prose is not guessed, since a "
+    "wrong value is worse than none"
 )
 
 # Call-to-action / navigation lines some scrapers include verbatim ahead of
@@ -103,11 +117,12 @@ def _first_line(text: str) -> str | None:
     colon later on (e.g. "Engineer: Platform") is returned unmangled.
 
     No attempt is made to detect or skip a leading company banner line.
-    Unlike a CTA phrase, a company name is drawn from an unbounded
-    vocabulary with no reliable rules-based signal to detect it, so
-    guessing would risk producing worse data than the honest (if
+    Unlike a CTA phrase, a company name floating in prose is drawn from an
+    unbounded vocabulary with no reliable rules-based signal to detect it,
+    so guessing would risk producing worse data than the honest (if
     occasionally wrong-looking) literal line -- the same reasoning that
-    keeps company extraction out of this module entirely.
+    keeps `_extract_company` below from ever guessing at unstructured
+    prose, restricting itself to two structured forms instead.
 
     If every non-blank line is a CTA phrase, falls back to the first
     non-blank line rather than reporting no title at all. Only text with
@@ -125,15 +140,118 @@ def _first_line(text: str) -> str | None:
     return _strip_label(first_non_blank) if first_non_blank is not None else None
 
 
+# Only the two structured forms below are attempted -- see the module
+# docstring for why a company name loose in prose is out of scope. Both
+# scans are bounded to a small number of early, non-blank lines: these
+# forms only ever appear in a posting's header block, mirroring the same
+# "small and bounded" justification `_CTA_LINES` and `_first_line` rely on,
+# rather than risking a false match somewhere deep in the body text.
+_COMPANY_SCAN_LINES = 6
+
+_LABELLED_COMPANY_PREFIX = re.compile(r"(?i)^(?:company|employer|organization)\s*:\s*")
+
+# Em dash, en dash, or a hyphen padded with spaces on both sides. A bare,
+# unspaced hyphen is deliberately excluded -- it appears constantly inside
+# ordinary words and ranges ("end-to-end", "12-month", "$70-90/hr") that
+# are not a company/location separator.
+_COMPANY_SEPARATOR = re.compile(r"\s*[—–]\s*|\s+-\s+")
+
+
+def _early_nonblank_lines(text: str, limit: int) -> list[str]:
+    lines: list[str] = []
+    for line in text.splitlines():
+        stripped = line.strip()
+        if not stripped:
+            continue
+        lines.append(stripped)
+        if len(lines) == limit:
+            break
+    return lines
+
+
+def _is_rejected_company_candidate(candidate: str, role_title: str | None) -> bool:
+    """Reject a candidate that is obviously not a company name.
+
+    Three cheap, reliable signals rule a candidate out: it is a known CTA
+    line (the same denylist `_first_line` uses), it is exactly the role
+    title (the separator or label matched some other field, not a company
+    line), or `parse_location` would itself treat it as a place -- e.g. a
+    `Location:`-style line that happens to also contain a bare hyphen. Any
+    of these means the candidate is not evidence of a company at all, so
+    the caller must fall through rather than accept a wrong value.
+    """
+    if not candidate:
+        return True
+    if candidate.lower() in _CTA_LINES:
+        return True
+    if role_title is not None and candidate.lower() == role_title.lower():
+        return True
+    return parse_location(candidate) is not None
+
+
+def _extract_labelled_company(lines: list[str]) -> str | None:
+    """Return the value of a `Company:`/`Employer:`/`Organization:` line."""
+    for line in lines:
+        match = _LABELLED_COMPANY_PREFIX.match(line)
+        if match:
+            candidate = line[match.end() :].strip()
+            return candidate or None
+    return None
+
+
+def _extract_separator_company(lines: list[str]) -> str | None:
+    """Return the company half of a `<Company> — <City>, <ST>` line.
+
+    Reuses `parse_location` on the text after the separator rather than a
+    second city/state regex: the remainder is only trusted as a location
+    (and thus the text before it trusted as a company) when
+    `parse_location` finds a match anchored at the very start of the
+    (stripped) remainder -- not merely somewhere inside it, which would
+    risk matching an unrelated city/state mentioned later in the same
+    line.
+    """
+    for line in lines:
+        match = _COMPANY_SEPARATOR.search(line)
+        if not match:
+            continue
+        before, after = line[: match.start()], line[match.end() :]
+        location = parse_location(after)
+        if location is None or not after.strip().startswith(location):
+            continue
+        candidate = before.strip()
+        if candidate:
+            return candidate
+    return None
+
+
+def _extract_company(text: str, role_title: str | None) -> str | None:
+    """Extract a company name from the two structured forms this module
+    trusts -- see the module docstring. Returns `None`, never a guess,
+    when neither form matches confidently on an early line of the posting.
+    """
+    lines = _early_nonblank_lines(text, _COMPANY_SCAN_LINES)
+
+    labelled = _extract_labelled_company(lines)
+    if labelled is not None and not _is_rejected_company_candidate(labelled, role_title):
+        return labelled
+
+    separator = _extract_separator_company(lines)
+    if separator is not None and not _is_rejected_company_candidate(separator, role_title):
+        return separator
+
+    return None
+
+
 def parse_job(raw: RawSource, rules: ScoringRules) -> ParsedJob:
     """Extract every rules-derivable field from `raw.raw_text`.
 
     Calls each of the five Task 4-7 extractors independently on the same
     raw text and assembles their results into a `ParsedJob`, recording an
-    `ExtractionNote` for every field the rules engine could not fill in
-    (including `company`, which is never attempted -- see module
-    docstring -- and whose note carries `attempted=False` rather than the
-    default `True`). Never raises on malformed or empty input: every field
+    `ExtractionNote` for every field the rules engine could not fill in --
+    including `company`, which is now genuinely attempted (see module
+    docstring) and, on failure, carries a note with the default
+    `attempted=True`, exactly like `location`, `compensation`, and
+    `role_title`. Never raises on malformed or empty input: every field
     that can be absent resolves to `None` or an empty default plus a note.
     """
     text = raw.raw_text
@@ -151,13 +269,13 @@ def parse_job(raw: RawSource, rules: ScoringRules) -> ParsedJob:
     if role_title is None:
         notes.append(ExtractionNote(field="role_title", reason="posting is empty"))
 
-    notes.append(
-        ExtractionNote(field="company", reason=_COMPANY_NOTE_REASON, attempted=False)
-    )
+    company = _extract_company(text, role_title)
+    if company is None:
+        notes.append(ExtractionNote(field="company", reason=_COMPANY_NOT_FOUND_REASON))
 
     return ParsedJob(
         role_title=role_title,
-        company=None,
+        company=company,
         location=location,
         remote_status=classify_remote_status(text),
         contract_type=classify_contract_type(text),

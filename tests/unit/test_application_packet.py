@@ -4,6 +4,7 @@ from pathlib import Path
 from pydantic import BaseModel
 
 from app.documents.application_packet import (
+    _truncate_summary,
     build_packet,
     export_packet,
     packet_filename,
@@ -354,6 +355,90 @@ def test_enrich_success_supersedes_the_plain_cover_letter_and_surfaces_the_check
     assert "### Research Checklist" in rendered
     for item in COMPANY_RECON.information_needed:
         assert item in rendered
+
+
+# --- Job Summary truncation (item: no mid-word cuts in the packet) ---
+
+
+def test_truncate_summary_returns_text_unchanged_when_within_limit():
+    text = "Short description."
+    assert _truncate_summary(text, limit=400) == text
+
+
+def test_truncate_summary_prefers_a_nearby_sentence_boundary():
+    text = "A" * 90 + ". " + "B" * 50
+    result = _truncate_summary(text, limit=100)
+    assert result == "A" * 90 + ". ..."
+
+
+def test_truncate_summary_falls_back_to_word_boundary_when_no_close_sentence():
+    text = "word " * 40
+    result = _truncate_summary(text, limit=50)
+    assert result == "word word word word word word word word word word ..."
+    assert not result.rstrip(".").rstrip().endswith("wor")
+
+
+def test_truncate_summary_hard_cuts_a_single_word_longer_than_the_limit():
+    """No space or sentence boundary exists at all -- truncating at the
+
+    raw limit (rather than raising or returning nothing) is still the
+    right degrade, since this project never fabricates or drops content
+    silently."""
+    text = "x" * 500
+    result = _truncate_summary(text, limit=50)
+    assert result == "x" * 50 + " ..."
+
+
+def test_truncate_summary_never_splits_a_word_when_falling_back():
+    """The cut point must land on whitespace in the original text, not
+
+    mid-word -- this is the exact defect: `description_clean[:400]`
+    produced "...own it end to end.\\n\\nR" from a posting whose 400th
+    character fell inside the word "Responsibilities"."""
+    text = "own it end to end.\n\nResponsibilities:\n- Do the thing that matters most here."
+    cut = len("own it end to end.\n\n")
+    result = _truncate_summary(text, limit=cut + 1)
+    assert not result.startswith("own it end to end.\n\nR ...")
+    assert "\n\nR" not in result
+
+
+def test_job_summary_in_rendered_packet_does_not_end_mid_word():
+    """Reproduces the reported defect end-to-end: a realistic multi-
+
+    paragraph job description whose 400th character used to land inside
+    the word "Responsibilities" must no longer do so in the rendered
+    packet's Job Summary section."""
+    description = (
+        "Senior AI Quality Engineer (Contract)\n"
+        "Meridian Financial Technologies — Charlotte, NC\n"
+        "Hybrid, 2 days onsite per week. W2 contract, 12 months with extension potential.\n"
+        "Rate: $82/hr\n\n"
+        "Meridian builds payment risk infrastructure for regional banks. We are standing up\n"
+        "a dedicated AI assurance function for our new document-intelligence platform and\n"
+        "need a senior quality engineer to own it end to end.\n\n"
+        "Responsibilities:\n"
+        "- Design and run LLM evaluation suites covering hallucination, grounding, and "
+        "drift detection\n"
+        "- Own prompt injection and adversarial testing for customer-facing agentic "
+        "workflows\n"
+        "- Produce audit evidence and model risk documentation for SOC 2 and internal "
+        "governance review\n"
+    )
+    job = ParsedJob(
+        role_title="Senior AI Quality Engineer", company="Meridian Financial Technologies",
+        description_raw=description, description_clean=description,
+    )
+    variants = load_variants()
+    fit = FitResult(total=50, grade=Grade.B, components=[])
+    choice = select_variant(job, fit, variants)
+    content = build_packet(
+        job=job, fit=fit, variants=variants, choice=choice,
+        red_flags=RedFlagResult(), provider=NullProvider(), created_on=date(2026, 8, 1),
+    )
+    rendered = render_packet(content)
+    assert "end to end.\n\nR" not in rendered
+    assert "own it end to end." in rendered
+    assert "..." in rendered
 
 
 def test_enrich_success_without_cover_letter_flag_still_uses_the_recon_aware_letter(

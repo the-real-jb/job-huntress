@@ -3,8 +3,10 @@
 `duplicate_key` folds `description_raw` into its fingerprint, in addition
 to Task 18's original `(company, role_title, source_url)` triple, because
 `find_existing` needs it to close a real false-positive hole: `app.
-parsing.job_parser` never populates `company`, and manual paste -- this
-tool's primary ingest path -- routinely carries no `source_url` either.
+parsing.job_parser` only populates `company` for two narrow, structured
+forms (a labelled line, or a `<Company> — <City>, <ST>` line), so plenty of
+real postings still leave it `None`, and manual paste -- this tool's
+primary ingest path -- routinely carries no `source_url` either.
 `JobRepository.find_duplicate` matching on `(None, role_title, None)`
 alone means *any* two postings that happen to share a role title (e.g.
 "QA Automation Engineer", which repeats constantly across postings) look
@@ -72,11 +74,12 @@ def find_existing(repo: JobRepository, job: ParsedJob, source_url: str | None) -
 
     `JobRepository.find_duplicate` matches on the raw `(company,
     role_title, source_url)` triple and already guards the all-`None`
-    case. That is not enough on its own: `company` is never populated by
-    `parse_job`, and a manual paste (this tool's primary ingest path) very
-    often has no `source_url` either, so a `find_duplicate` hit under
-    those conditions means only "same role_title" -- not a reliable
-    identity signal.
+    case. That is not enough on its own: `company` is only populated by
+    `parse_job` for two narrow, structured forms, so it is still `None`
+    for plenty of real postings, and a manual paste (this tool's primary
+    ingest path) very often has no `source_url` either, so a
+    `find_duplicate` hit under those conditions means only "same
+    role_title" -- not a reliable identity signal.
 
     A hit is trusted here only when a real signal backs it up:
 

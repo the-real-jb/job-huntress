@@ -53,6 +53,45 @@ _SLUG = re.compile(r"[^a-z0-9]+")
 
 FOLLOW_UP_BUSINESS_DAYS = 5
 
+# How close to `limit` a sentence-ending punctuation mark must fall to be
+# preferred over a plain word-boundary cut -- see `_truncate_summary`.
+_SENTENCE_BOUNDARY_LOOKBACK = 100
+_SUMMARY_LIMIT = 400
+
+
+def _truncate_summary(text: str, limit: int = _SUMMARY_LIMIT) -> str:
+    """Truncate `text` to at most `limit` characters without cutting a
+    word (or, where possible, a sentence) in half.
+
+    A plain `text[:limit]` slice regularly lands mid-word ("...own it end
+    to end.\\n\\nR") -- fine for a byte buffer, not for prose a human
+    reads. This instead prefers the last sentence-ending punctuation mark
+    (`.`, `!`, `?` followed by whitespace or end-of-window) within
+    `_SENTENCE_BOUNDARY_LOOKBACK` characters of `limit`, since cutting
+    there reads as a deliberately short excerpt rather than a truncation
+    accident. When no such boundary is close enough, falls back to the
+    last whitespace run in the window so at least no word is split. Either
+    way, an ellipsis is appended so the excerpt reads as intentionally
+    partial rather than as the posting's entire content.
+
+    Returns `text` unchanged (no ellipsis) when it already fits within
+    `limit`.
+    """
+    if len(text) <= limit:
+        return text
+
+    window = text[:limit]
+
+    sentence_end = -1
+    for match in re.finditer(r"[.!?](?=\s|$)", window):
+        sentence_end = match.end()
+    if sentence_end != -1 and sentence_end >= limit - _SENTENCE_BOUNDARY_LOOKBACK:
+        return window[:sentence_end].rstrip() + " ..."
+
+    last_space = window.rfind(" ")
+    cut = last_space if last_space > 0 else limit
+    return window[:cut].rstrip() + " ..."
+
 
 def _slug(value: str | None, fallback: str) -> str:
     text = (value or fallback).lower()
@@ -205,7 +244,7 @@ def render_packet(content: PacketContent) -> str:
         fit=content.fit,
         choice=content.choice,
         red_flags=content.red_flags,
-        summary=content.enhancement.summary or content.job.description_clean[:400],
+        summary=content.enhancement.summary or _truncate_summary(content.job.description_clean),
         tailored_summary=content.enhancement.suggested_positioning or content.variant.summary,
         skills_to_emphasize=skills_to_emphasize,
         weak_points=content.enhancement.weak_points,

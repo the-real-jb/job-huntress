@@ -219,14 +219,18 @@ _MEDIUM_RISK_PATTERNS: list[tuple[re.Pattern[str], str]] = [
 def _company_extraction_was_attempted(job: ParsedJob) -> bool:
     """Return whether company extraction was ever attempted for `job`.
 
-    `parse_job` never attempts company extraction at all (no reliable
-    rules-based signal exists), and marks that with an
-    `ExtractionNote(field="company", attempted=False)`. Every rules-parsed
-    job therefore has `company is None`, so a missing-company flag that
-    fired unconditionally would trigger on 100% of postings and train the
-    user to ignore it. The structural `note.attempted` field -- not the
-    free-text `reason` prose, which may be reworded -- is what distinguishes
-    "never looked" from "looked and failed".
+    `parse_job` genuinely attempts company extraction (a labelled
+    `Company:` line, or a `<Company> — <City>, <ST>` line verified via
+    `parse_location`) and only records an `ExtractionNote(field="company")`
+    when that attempt fails to find either form -- the note then carries
+    the default `attempted=True`, exactly like a missing `location` or
+    `compensation`. `ExtractionNote.attempted=False` remains available as
+    an explicit "never even looked" escape hatch for a `ParsedJob`
+    constructed some other way, so this flag does not fire unconditionally
+    on every posting; it fires only when extraction was attempted and
+    genuinely came up empty. The structural `note.attempted` field -- not
+    the free-text `reason` prose, which may be reworded -- is what a
+    caller should rely on here, never string-matching `reason`.
     """
     return not any(
         note.field == "company" and not note.attempted for note in job.extraction_notes
@@ -282,10 +286,12 @@ def detect_red_flags(job: ParsedJob, fit: FitResult, rules: ScoringRules) -> Red
 
     # Deviation from the brief: raise the missing-company flag only when
     # company extraction was actually attempted and came up empty.
-    # `parse_job` never attempts company extraction -- there is no reliable
-    # rules-based signal -- so `job.company` is `None` for every
-    # rules-parsed job, and an unconditional flag here would fire on 100%
-    # of postings. See `_company_extraction_was_attempted`.
+    # `parse_job` genuinely attempts company extraction (see
+    # `app.parsing.job_parser`) but only for two narrow, structured forms,
+    # so plenty of real postings still leave `job.company` as `None` --
+    # this flag is meant to fire for exactly those, not for a job whose
+    # company was never looked for at all. See
+    # `_company_extraction_was_attempted`.
     if not job.company and _company_extraction_was_attempted(job):
         _add("No company name identified")
 
