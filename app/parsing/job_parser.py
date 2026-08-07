@@ -20,7 +20,11 @@ module already trusts, because real postings emit them constantly:
 - a labelled line (`Company:`, `Employer:`, `Organization:`), and
 - the common `<Company> — <City>, <ST>` / `<Company> - <City>, <ST>`
   second-line form, verified by reusing `parse_location` on the remainder
-  rather than guessing from shape alone.
+  rather than guessing from shape alone -- and, just as commonly, the
+  `<Company> - Remote (US)` remote-role form, verified the same way by
+  reusing `classify_remote_status` (from `remote_status_parser`) on the
+  remainder's leading word instead of a second, parallel remote/hybrid/
+  onsite keyword list.
 
 `_extract_company` attempts both, in that order, on the early lines of the
 posting, and rejects a candidate that is obviously not a company (a CTA
@@ -35,6 +39,7 @@ the packet header, the export filename, and the dedupe key.
 
 import re
 
+from app.domain.enums import RemoteStatus
 from app.domain.job import ExtractionNote, ParsedJob, RawSource
 from app.parsing.compensation_parser import parse_compensation
 from app.parsing.contract_type_parser import classify_contract_type
@@ -199,8 +204,45 @@ def _extract_labelled_company(lines: list[str]) -> str | None:
     return None
 
 
+_LEADING_WORD = re.compile(r"[A-Za-z][A-Za-z-]*")
+
+
+def _is_recognized_work_mode_remainder(remainder: str) -> bool:
+    """Return whether `remainder` opens with a genuine work-mode word.
+
+    Covers the extremely common `<Company> - Remote (US)` remote-role
+    form -- the separator's remainder is a work-mode declaration, not a
+    location, so `parse_location` alone (which correctly excludes "Remote"
+    from the city position -- see `location_parser`) never matches it.
+
+    Reuses `classify_remote_status` -- the same rules-based classifier the
+    rest of this module already trusts for a posting's overall remote/
+    hybrid/onsite status, negation handling included -- rather than
+    re-deriving a second remote/hybrid/onsite keyword list here.
+    `_LEADING_WORD` itself performs no classification; it only carves off
+    the remainder's first word (e.g. "Remote" out of "Remote (US)", or
+    "Hybrid" out of "Hybrid, Charlotte NC") so the classification stays
+    anchored at the very start of the (stripped) remainder -- mirroring
+    the location branch below, which likewise only accepts a match
+    anchored at the start of `after`. Without that anchor, a line that
+    merely *mentions* "remote" or "hybrid" somewhere later, in an
+    unrelated sentence, could be mistaken for this structured field.
+
+    A trailing region qualifier ("(US)", "- US", "US-based", "Worldwide")
+    or an additional location ("Hybrid, Charlotte NC") is tolerated after
+    the leading word, exactly as trailing content is already tolerated
+    after a matched location (see `test_separator_form_tolerates_trailing_
+    content_after_the_location`).
+    """
+    leading = _LEADING_WORD.match(remainder)
+    if leading is None:
+        return False
+    return classify_remote_status(leading.group(0)) is not RemoteStatus.UNKNOWN
+
+
 def _extract_separator_company(lines: list[str]) -> str | None:
-    """Return the company half of a `<Company> — <City>, <ST>` line.
+    """Return the company half of a `<Company> — <City>, <ST>` line, or of
+    the equally common `<Company> - Remote (US)` remote-role form.
 
     Reuses `parse_location` on the text after the separator rather than a
     second city/state regex: the remainder is only trusted as a location
@@ -208,15 +250,19 @@ def _extract_separator_company(lines: list[str]) -> str | None:
     `parse_location` finds a match anchored at the very start of the
     (stripped) remainder -- not merely somewhere inside it, which would
     risk matching an unrelated city/state mentioned later in the same
-    line.
+    line. When that fails, `_is_recognized_work_mode_remainder` gives the
+    remainder a second, equally conservative chance via
+    `classify_remote_status` -- see its docstring.
     """
     for line in lines:
         match = _COMPANY_SEPARATOR.search(line)
         if not match:
             continue
         before, after = line[: match.start()], line[match.end() :]
+        stripped_after = after.strip()
         location = parse_location(after)
-        if location is None or not after.strip().startswith(location):
+        is_location_remainder = location is not None and stripped_after.startswith(location)
+        if not is_location_remainder and not _is_recognized_work_mode_remainder(stripped_after):
             continue
         candidate = before.strip()
         if candidate:
