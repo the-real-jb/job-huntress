@@ -1,7 +1,7 @@
 import pytest
 
 from app.domain.enums import Grade, Recommendation, RiskLevel
-from app.domain.job import Compensation, ParsedJob, RawSource
+from app.domain.job import Compensation, ExtractionNote, ParsedJob, RawSource
 from app.domain.scoring import FitResult
 from app.parsing.job_parser import parse_job
 from app.scoring.red_flags import detect_red_flags
@@ -84,6 +84,48 @@ def test_real_parse_job_output_flags_missing_company_when_genuinely_not_found():
     assert job.company is None
     result = detect_red_flags(job, NEUTRAL_FIT, load_rules())
     assert any("company" in f.lower() for f in result.red_flags)
+
+
+def test_missing_company_flag_is_suppressed_when_extraction_was_never_attempted():
+    """The structural counterpart to `test_flags_missing_company_name`:
+    when a `ParsedJob` carries an explicit `ExtractionNote(field="company",
+    attempted=False)` -- the "never even looked" escape hatch
+    `_company_extraction_was_attempted` exists to model -- the flag must
+    stay silent even though `company` is `None`, distinguishing a
+    genuinely-failed lookup (flag fires) from one that was never made
+    (flag stays quiet).
+    """
+    job = make(
+        "Great opportunity available now.",
+        company=None,
+        extraction_notes=[
+            ExtractionNote(field="company", reason="never attempted", attempted=False)
+        ],
+    )
+    result = detect_red_flags(job, NEUTRAL_FIT, load_rules())
+    assert not any("company" in f.lower() for f in result.red_flags)
+
+
+def test_real_parse_job_output_does_not_flag_company_when_found_via_remote_us_form():
+    """Regression: `Northwind Analytics - Remote (US)` is the most common
+    remote-posting shape and, before the company-extraction fix, was not
+    recognized at all -- leaving `company=None` on an entirely ordinary
+    posting and, because extraction was genuinely (if narrowly) attempted,
+    incorrectly firing "No company name identified" on healthy postings.
+    A warning that fires on ordinary jobs is worse than no warning at all
+    (see the module docstring), so this must stay silent now that the
+    company is actually found.
+    """
+    job = parse_job(
+        RawSource(
+            source="manual",
+            raw_text="Senior SDET\nNorthwind Analytics - Remote (US)\nW2 contract. $70/hr.",
+        ),
+        load_rules(),
+    )
+    assert job.company == "Northwind Analytics"
+    result = detect_red_flags(job, NEUTRAL_FIT, load_rules())
+    assert not any("company" in f.lower() for f in result.red_flags)
 
 
 def test_real_parse_job_output_does_not_flag_company_when_actually_found():

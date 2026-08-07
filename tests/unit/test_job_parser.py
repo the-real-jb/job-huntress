@@ -184,6 +184,51 @@ class TestCompanyExtraction:
         job = parse_job(RawSource(source="manual", raw_text=text), load_rules())
         assert job.company is None
 
+    def test_separator_form_with_remote_us_qualifier(self):
+        """The most common remote posting shape -- `<Company> - Remote
+        (US)` -- must resolve to the company, not `None`. Before this fix,
+        `parse_location("Remote (US)")` correctly refuses to treat "Remote"
+        as a city (see `location_parser`), which left this extremely
+        common form entirely unhandled.
+        """
+        text = "Senior QA Engineer\nNorthwind Analytics - Remote (US)\nW2 contract.\n"
+        job = parse_job(RawSource(source="manual", raw_text=text), load_rules())
+        assert job.company == "Northwind Analytics"
+
+    def test_separator_form_with_bare_remote_and_em_dash(self):
+        text = "Senior QA Engineer\nNorthwind Analytics — Remote\nW2 contract.\n"
+        job = parse_job(RawSource(source="manual", raw_text=text), load_rules())
+        assert job.company == "Northwind Analytics"
+
+    def test_separator_form_with_hybrid_and_a_comma_separated_city(self):
+        """"Hybrid, Charlotte NC" has no comma before the state code, so
+        `parse_location` alone does not match it -- this is exactly the
+        work-mode-remainder path, not the location path, even though a
+        location also happens to be present.
+        """
+        text = "Senior QA Engineer\nNorthwind Analytics - Hybrid, Charlotte NC\n"
+        job = parse_job(RawSource(source="manual", raw_text=text), load_rules())
+        assert job.company == "Northwind Analytics"
+
+    def test_separator_form_with_onsite_and_hyphenated_variant(self):
+        text = "Senior QA Engineer\nAcme Corp - On-site\nMore details.\n"
+        job = parse_job(RawSource(source="manual", raw_text=text), load_rules())
+        assert job.company == "Acme Corp"
+
+    def test_work_mode_remainder_does_not_suppress_the_missing_company_flag_falsely(self):
+        """A line that merely *mentions* remote/hybrid/onsite somewhere in
+        the middle of an unrelated sentence -- not as the leading word of
+        the remainder -- must not be mistaken for this structured field.
+        """
+        text = (
+            "Senior QA Engineer\n"
+            "Great Company - We occasionally allow remote work for senior staff\n"
+        )
+        job = parse_job(RawSource(source="manual", raw_text=text), load_rules())
+        # "We occasionally..." does not open with a work-mode word, so this
+        # must fall through to None rather than accept "Great Company".
+        assert job.company is None
+
     def test_separator_form_is_only_scanned_on_early_lines(self):
         """The separator form is bounded to the posting's header block, not
 

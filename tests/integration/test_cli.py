@@ -165,6 +165,44 @@ def _ingest_job_id(tmp_path, capsys, role_title: str) -> str:
     return capsys.readouterr().out.split("Job ")[1].split(":")[0]
 
 
+def test_default_database_is_reachable_from_a_different_working_directory(
+    tmp_path, monkeypatch, capsys
+):
+    """Regression for the bug where the *default* (unset) `DATABASE_URL`/
+    `DATA_DIR` resolved against the process's current working directory,
+    so `ingest` from one directory and `list` from another silently landed
+    on two different, unrelated SQLite files -- data "disappeared" with no
+    warning. This test deliberately does NOT set `DATABASE_URL`/`DATA_DIR`
+    (every other test in this module does, which is exactly why the bug
+    slipped through the existing suite), so it exercises the real, un-
+    overridden default a normal user runs with.
+
+    `app.config.settings.REPO_ROOT` is monkeypatched to a `tmp_path`-backed
+    fake repo root so this stays hermetic -- no writes land in the real
+    repository's `data/` directory -- while still faithfully reproducing
+    the bug: `ingest` and `list` are run from two unrelated, non-repo-root
+    working directories, with only the fake repo root held constant.
+    """
+    fake_repo_root = tmp_path / "fake-repo"
+    fake_repo_root.mkdir()
+    monkeypatch.setattr("app.config.settings.REPO_ROOT", fake_repo_root)
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+    monkeypatch.delenv("DATA_DIR", raising=False)
+
+    ingest_cwd = tmp_path / "ingest-from-here"
+    ingest_cwd.mkdir()
+    monkeypatch.chdir(ingest_cwd)
+    code = main(["ingest", "--file", str(_write_posting(tmp_path))])
+    assert code == 0
+    capsys.readouterr()
+
+    list_cwd = tmp_path / "list-from-somewhere-unrelated"
+    list_cwd.mkdir()
+    monkeypatch.chdir(list_cwd)
+    assert main(["list"]) == 0
+    assert "AI Quality Engineer" in capsys.readouterr().out
+
+
 def test_followups_lists_applied_and_follow_up_due_but_not_terminal(
     tmp_path, monkeypatch, capsys
 ):

@@ -17,7 +17,12 @@ Add a shell alias so you are not typing the venv path every time:
 alias jh='/Users/jb/Documents/code-projects/job-huntress/.venv/bin/python -m app'
 ```
 
-The CLI works from any directory once that alias is set.
+The CLI works from any directory once that alias is set: a relative `DATABASE_URL` or `DATA_DIR`
+(the defaults) is always resolved against the repository root — the directory containing
+`pyproject.toml` — never against whatever directory you happened to run `jh` from. Run `jh
+ingest` from the repo, from `/tmp`, or from `$HOME` and every one reads and writes the exact same
+database. If you want a different location entirely, set `DATABASE_URL`/`DATA_DIR` to an
+*absolute* path in `.env` — an absolute override always wins untouched.
 
 ## The loop
 
@@ -116,9 +121,13 @@ All settings are optional: `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `LLM_PROVIDER`
 
 ## Where things live
 
+The database always lives under the **repository root** — the directory containing
+`pyproject.toml` — regardless of which directory you ran `jh` from, unless you have overridden
+`DATABASE_URL`/`DATA_DIR` with an absolute path of your own.
+
 | Path | What |
 |---|---|
-| `data/job_huntress.db` | SQLite tracker (created on first run, chmod 0700) |
+| `data/job_huntress.db` | SQLite tracker (created on first run, chmod 0700), always resolved from the repo root |
 | `data/application_packets/<job-id>/` | Generated packets |
 | `config/scoring_rules.yml` | Weights, keyword lists, grade bands — tune scoring here, no code change |
 | `templates/resume_summary_variants.yml` | Your five résumé variants |

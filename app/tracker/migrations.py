@@ -18,7 +18,8 @@ from alembic.config import Config
 from sqlalchemy import Engine, create_engine, inspect
 from sqlalchemy.engine import URL, Connection, make_url
 
-REPO_ROOT = Path(__file__).resolve().parents[2]
+from app.config.paths import REPO_ROOT
+
 LEGACY_BASELINE_REVISION = "0001_legacy_baseline"
 LEGACY_TABLES = frozenset({"joblead", "applicationpacketrow", "auditevent", "schemaversion"})
 JsonValue: TypeAlias = (
