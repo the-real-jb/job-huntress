@@ -7,12 +7,12 @@ from hashlib import sha256
 from typing import cast
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
-from pydantic import BaseModel, ConfigDict, JsonValue
+from pydantic import BaseModel, ConfigDict, JsonValue, field_validator
 
 from app.security.persisted_value_policy import validate_persisted_json
 from app.security.pii_redaction import redact
 from app.security.secret_fields import is_secret_field
-from app.sources.contracts import DiscoveredPosting
+from app.sources.contracts import DiscoveredPosting, freeze_json_object
 
 MAX_POSTING_TEXT_BYTES = 1024 * 1024
 
@@ -50,6 +50,13 @@ class SanitizedPosting(BaseModel):
     original_content_hash: str
     stored_content_hash: str
     fetched_at: datetime
+
+    @field_validator("sanitized_payload")
+    @classmethod
+    def freeze_sanitized_payload(
+        cls, value: dict[str, JsonValue]
+    ) -> dict[str, JsonValue]:
+        return freeze_json_object(cast(JsonValue, value))
 
 
 def contains_secret_material(value: JsonValue) -> bool:

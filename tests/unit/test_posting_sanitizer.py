@@ -1,3 +1,4 @@
+import json
 from datetime import UTC, datetime
 from urllib.parse import parse_qs, urlsplit
 
@@ -163,3 +164,35 @@ def test_hashes_are_deterministic_and_distinguish_original_from_stored_content()
     assert first.original_content_hash == second.original_content_hash
     assert first.stored_content_hash == second.stored_content_hash
     assert first.original_content_hash != first.stored_content_hash
+
+
+def test_sanitized_payload_is_deeply_immutable_and_remains_json_serializable() -> None:
+    result = sanitize_posting(
+        posting(
+            raw_payload={
+                "department": {
+                    "name": "QA",
+                    "locations": ["Remote", {"region": "US"}],
+                }
+            }
+        ),
+        retained_fields=frozenset({"department"}),
+    )
+
+    with pytest.raises(TypeError):
+        result.sanitized_payload["new"] = "unsafe"
+    with pytest.raises(TypeError):
+        result.sanitized_payload["department"]["name"] = "changed"
+    with pytest.raises(TypeError):
+        result.sanitized_payload["department"]["locations"].append("On-site")
+    with pytest.raises(TypeError):
+        result.sanitized_payload["department"]["locations"][1]["region"] = "EU"
+
+    expected = {
+        "department": {
+            "locations": ["Remote", {"region": "US"}],
+            "name": "QA",
+        }
+    }
+    assert result.model_dump(mode="json")["sanitized_payload"] == expected
+    assert json.loads(result.model_dump_json())["sanitized_payload"] == expected

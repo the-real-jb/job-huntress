@@ -97,7 +97,8 @@ def _freeze_json(value: JsonValue) -> JsonValue:
     return value
 
 
-def _freeze_json_object(value: JsonValue) -> dict[str, JsonValue]:
+def freeze_json_object(value: JsonValue) -> dict[str, JsonValue]:
+    """Return a recursively immutable JSON object that still serializes as JSON."""
     if not isinstance(value, dict):
         raise TypeError("source DTO JSON must be an object")
     return cast(dict[str, JsonValue], _freeze_json(value))
@@ -120,7 +121,7 @@ class SourceConfig(BaseModel):
     @classmethod
     def freeze_options(cls, value: dict[str, JsonValue]) -> dict[str, JsonValue]:
         validated = validate_persisted_json(value, context="config options")
-        return _freeze_json_object(validated)
+        return freeze_json_object(validated)
 
     @field_validator("env_refs")
     @classmethod
@@ -162,7 +163,7 @@ class DiscoveredPosting(BaseModel):
     @field_validator("raw_payload")
     @classmethod
     def freeze_raw_payload(cls, value: dict[str, JsonValue]) -> dict[str, JsonValue]:
-        return _freeze_json_object(cast(JsonValue, value))
+        return freeze_json_object(cast(JsonValue, value))
 
 
 class ScanPage(BaseModel):
@@ -177,7 +178,7 @@ class ScanPage(BaseModel):
     @classmethod
     def validate_metadata(cls, value: dict[str, JsonValue]) -> dict[str, JsonValue]:
         validated = validate_persisted_json(value, context="metadata")
-        return _freeze_json_object(validated)
+        return freeze_json_object(validated)
 
 
 @runtime_checkable
