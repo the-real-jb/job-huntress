@@ -4,7 +4,6 @@ from typing import Any, cast
 
 from pydantic import field_validator
 from sqlalchemy import JSON, Column, UniqueConstraint, event
-from sqlalchemy.ext.mutable import MutableDict
 from sqlalchemy.orm import Session as SQLAlchemySession
 from sqlmodel import Field, SQLModel
 
@@ -13,6 +12,7 @@ from app.security.persisted_value_policy import (
     UnsafePersistedValue,
     validate_persisted_json,
 )
+from app.tracker.mutable_json import NestedMutableDict
 
 
 def new_uuid() -> str:
@@ -47,7 +47,7 @@ class SourceDefinition(SQLModel, table=True):
     enabled: bool = False
     config_json: dict[str, Any] = Field(
         default_factory=dict,
-        sa_column=Column(MutableDict.as_mutable(JSON)),
+        sa_column=Column(NestedMutableDict.as_mutable(JSON)),
     )
     retained_fields: list[str] = Field(default_factory=list, sa_column=Column(JSON))
     policy_reviewed_at: datetime | None = None
@@ -75,7 +75,7 @@ class SourceSubscription(SQLModel, table=True):
     name: str
     query_json: dict[str, Any] = Field(
         default_factory=dict,
-        sa_column=Column(MutableDict.as_mutable(JSON)),
+        sa_column=Column(NestedMutableDict.as_mutable(JSON)),
     )
     enabled: bool = False
     created_at: datetime = Field(default_factory=utc_now)
@@ -119,7 +119,7 @@ class ScanRun(SQLModel, table=True):
     counts: dict[str, int] = Field(default_factory=dict, sa_column=Column(JSON))
     response_metadata: dict[str, JsonValue] = Field(
         default_factory=dict,
-        sa_column=Column(MutableDict.as_mutable(JSON)),
+        sa_column=Column(NestedMutableDict.as_mutable(JSON)),
     )
     error_summary: str | None = None
 

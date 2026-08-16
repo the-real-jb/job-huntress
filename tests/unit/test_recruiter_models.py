@@ -639,6 +639,80 @@ def test_loaded_in_place_persisted_json_mutation_is_rejected(
         assert getattr(stored, field_name) == {"safe": True}
 
 
+@pytest.mark.parametrize(
+    ("model_type", "model_id", "field_name"),
+    [
+        (SourceDefinition, "deep-source", "config_json"),
+        (SourceSubscription, "deep-subscription", "query_json"),
+        (ScanRun, "deep-run", "response_metadata"),
+    ],
+    ids=["source-definition", "source-subscription", "scan-run"],
+)
+@pytest.mark.parametrize(
+    ("safe_json", "nested_container"),
+    [
+        ({"nested": {"safe": True}}, "dict"),
+        ({"nested": [{"safe": True}]}, "list"),
+    ],
+    ids=["nested-dict", "dict-inside-list"],
+)
+@pytest.mark.parametrize("operation", ["flush", "commit"])
+def test_loaded_deep_persisted_json_mutation_is_rejected(
+    settings: Settings,
+    model_type: PersistedModelType,
+    model_id: str,
+    field_name: str,
+    safe_json: dict[str, object],
+    nested_container: str,
+    operation: str,
+) -> None:
+    engine = create_engine_for(settings)
+    init_db(engine)
+    with Session(engine) as session:
+        session.add(source_definition(id="deep-source", config_json=safe_json))
+        session.commit()
+        session.add_all(
+            [
+                source_subscription(
+                    id="deep-subscription",
+                    source_definition_id="deep-source",
+                    query_json=safe_json,
+                ),
+                ScanInvocation(id="deep-invocation", trigger="manual"),
+            ]
+        )
+        session.commit()
+        session.add(
+            scan_run(
+                id="deep-run",
+                invocation_id="deep-invocation",
+                subscription_id="deep-subscription",
+                response_metadata=safe_json,
+            )
+        )
+        session.commit()
+
+    with Session(engine) as session:
+        loaded = session.get(model_type, model_id)
+        assert loaded is not None
+        guarded_json = getattr(loaded, field_name)
+        nested_json = guarded_json["nested"]
+        if nested_container == "list":
+            assert isinstance(nested_json, list)
+            nested_json = nested_json[0]
+        assert isinstance(nested_json, dict)
+        nested_json["Authorization"] = "Bearer actual-secret"
+
+        with pytest.raises(UnsafePersistedValue):
+            getattr(session, operation)()
+        session.rollback()
+
+    with Session(engine) as session:
+        stored = session.get(model_type, model_id)
+        assert stored is not None
+        assert getattr(stored, field_name) == safe_json
+
+
 def test_validated_json_fields_round_trip_unchanged(settings: Settings) -> None:
     engine = create_engine_for(settings)
     init_db(engine)
