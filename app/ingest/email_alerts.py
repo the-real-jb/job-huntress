@@ -53,6 +53,13 @@ from urllib.parse import parse_qs, urlparse
 from lxml import html as lxml_html
 
 from app.domain.job import AlertPosting
+from app.ingest.source_normalizer import normalize_source
+from app.parsing.alert_card_splitter import (
+    IsNoise,
+    is_location_or_work_mode,
+    split_title_and_company,
+    strip_trailing_noise,
+)
 
 
 class MailFetchError(Exception):
@@ -207,6 +214,31 @@ _NON_JOB_TEXT = frozenset(
 _URL_RE = re.compile(r"https?://\S+")
 
 
+def _noise_check(url: str) -> IsNoise:
+    """Build an `is_noise` callback for `split_title_and_company`/`strip_
+    trailing_noise`, scoped to one posting's own `url`.
+
+    A segment is noise when it is a location or work-mode token (`app.
+    parsing.alert_card_splitter.is_location_or_work_mode`), or when it is,
+    case-insensitively, the same board label `normalize_source` would
+    derive from this exact posting's `url` -- e.g. "Greenhouse" trailing a
+    Google Alert's title is noise because `normalize_source(url)` for that
+    same posting already resolves to "greenhouse", not because
+    "Greenhouse" happens to be a company name. This is the one piece of
+    the split that genuinely needs `app.ingest.source_normalizer.
+    normalize_source` and therefore cannot live in the pure `app.parsing`
+    package alongside the rest of the splitting logic.
+    """
+    board = normalize_source(url)
+
+    def _is_noise(segment: str) -> bool:
+        if is_location_or_work_mode(segment):
+            return True
+        return segment.strip().lower() == board
+
+    return _is_noise
+
+
 def _clean_title(raw: str) -> str | None:
     title = " ".join(raw.split())
     if len(title) < 3:
@@ -281,35 +313,62 @@ def _context_lines(anchor: Any, title: str) -> list[str]:
 
 
 def _extract_card_from_anchor(anchor: Any, url: str, source: str) -> AlertPosting | None:
-    """Title = the anchor's own text. Company/location = the first one or
-    two distinct text pieces `_context_lines` finds nearby -- see the
-    module docstring for why this single heuristic is used for every
-    provider that has structured company/location fields at all.
+    """Title = the anchor's own text, run through `split_title_and_company`
+    in case that text itself is a whole "Title - Company - Source" card
+    squashed into one string (see the module docstring). Company/location
+    otherwise come from the first one or two distinct text pieces
+    `_context_lines` finds nearby -- see that function's own docstring for
+    why this single heuristic is used for every provider that has
+    structured company/location fields at all -- with the company piece
+    itself run through `strip_trailing_noise` in case *that* text is a
+    "Company — City, ST" pair squashed into one node.
+
+    The context-derived company always wins when both are present: it
+    comes from a dedicated structural position in the markup, which is
+    more reliable than text recovered from inside the title. The
+    title-derived split is only used as a fallback when no context line
+    was found at all.
     """
-    title = _clean_title("".join(anchor.itertext()))
-    if title is None:
+    raw_title = _clean_title("".join(anchor.itertext()))
+    if raw_title is None:
         return None
 
-    lines = _context_lines(anchor, title)
+    lines = _context_lines(anchor, raw_title)
     company = lines[0] if len(lines) >= 1 else None
     location = lines[1] if len(lines) >= 2 else None
+
+    is_noise = _noise_check(url)
+    title, split_company = split_title_and_company(raw_title, is_noise=is_noise)
+    if company is not None:
+        company = strip_trailing_noise(company, is_noise=is_noise)
+    elif split_company is not None:
+        company = split_company
+
     return AlertPosting(title=title, company=company, location=location, url=url, source=source)
 
 
 def _extract_title_only_from_anchor(anchor: Any, url: str, source: str) -> AlertPosting | None:
-    """Title and URL only -- no company/location guess at all.
+    """Title and URL, plus a company only when the anchor's own text
+    confidently states one -- never a location.
 
     Used for Google Alerts (see `_parse_google_alerts`), which surfaces a
     title and a free-text snippet, not a structured company/location the
     way a job board's own alert digest does. Guessing a company or
-    location out of nearby snippet text would risk presenting an invented
-    value as if the alert had actually stated it, which `AlertPosting`'s
-    own docstring rules out.
+    location out of *nearby snippet* text would risk presenting an
+    invented value as if the alert had actually stated it, which
+    `AlertPosting`'s own docstring rules out -- but the anchor's *own*
+    text is not a guess: when it confidently matches one of `split_title_
+    and_company`'s recognized shapes (e.g. "AI Governance Consultant -
+    Meridian Financial - Greenhouse"), the company is genuinely present in
+    what the alert stated, not inferred from context. Location is never
+    extracted this way, since none of the four recognized shapes carry a
+    location alongside a Google Alert's title in practice.
     """
-    title = _clean_title("".join(anchor.itertext()))
-    if title is None:
+    raw_title = _clean_title("".join(anchor.itertext()))
+    if raw_title is None:
         return None
-    return AlertPosting(title=title, company=None, location=None, url=url, source=source)
+    title, company = split_title_and_company(raw_title, is_noise=_noise_check(url))
+    return AlertPosting(title=title, company=company, location=None, url=url, source=source)
 
 
 def _extract_from_html(
@@ -360,9 +419,14 @@ def _extract_from_plain_text(
     There is no markup to anchor a "card" to, so the up-to-three non-blank
     lines immediately preceding a matching URL are treated as
     title/company/location, in that order -- the same rough shape a human
-    skimming a plain-text digest would read. `title_only` skips
-    company/location entirely, for the same reason `_extract_title_only_
-    from_anchor` exists on the HTML side.
+    skimming a plain-text digest would read. The title line is run through
+    `split_title_and_company` exactly as the HTML path's anchor text is,
+    since a plain-text digest is just as likely to pack the whole card
+    into one line. `title_only` skips the company/location lines
+    entirely, for the same reason `_extract_title_only_from_anchor` exists
+    on the HTML side -- though a company confidently found inside the
+    title line itself is still kept, for the same reason that function
+    now keeps one too.
     """
     lines = text.splitlines()
     postings: list[AlertPosting] = []
@@ -394,11 +458,23 @@ def _extract_from_plain_text(
         if not context:
             continue
 
-        title = _clean_title(context[0])
-        if title is None:
+        raw_title = _clean_title(context[0])
+        if raw_title is None:
             continue
-        company = context[1] if not title_only and len(context) > 1 else None
-        location = context[2] if not title_only and len(context) > 2 else None
+        is_noise = _noise_check(url)
+        title, split_company = split_title_and_company(raw_title, is_noise=is_noise)
+
+        if title_only:
+            company = split_company
+            location = None
+        else:
+            company = context[1] if len(context) > 1 else None
+            location = context[2] if len(context) > 2 else None
+            if company is not None:
+                company = strip_trailing_noise(company, is_noise=is_noise)
+            elif split_company is not None:
+                company = split_company
+
         seen_urls.add(url)
         postings.append(
             AlertPosting(title=title, company=company, location=location, url=url, source=source)

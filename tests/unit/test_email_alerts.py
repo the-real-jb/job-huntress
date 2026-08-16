@@ -50,7 +50,7 @@ def test_linkedin_digest_decodes_quoted_printable_and_encoded_subject():
     """
     postings = parse_alert_email(_load("linkedin_digest.eml"))
     company = next(p.company for p in postings if p.title == "Senior AI Quality Engineer")
-    assert company == "Meridian Financial — Charlotte, NC"
+    assert company == "Meridian Financial"
 
 
 def test_linkedin_postings_carry_company_and_location():
@@ -102,23 +102,32 @@ def test_dice_alert_falls_back_to_plain_text_when_there_is_no_html_part():
 
 
 def test_google_alert_extracts_title_and_resolves_wrapped_url():
+    """The anchor's own text is the whole card squashed into one string --
+    "Title - Company - Source" -- with "Greenhouse" recognized as noise
+    because it is exactly the board label `normalize_source` derives from
+    this same posting's (unwrapped) URL, not because "Greenhouse" is
+    hardcoded anywhere as a company/board name.
+    """
     postings = parse_alert_email(_load("google_alert.eml"))
 
     assert len(postings) == 1
     posting = postings[0]
     assert posting.source == "google_alerts"
-    assert posting.title == "AI Governance Consultant - Meridian Financial - Greenhouse"
+    assert posting.title == "AI Governance Consultant"
+    assert posting.company == "Meridian Financial"
     assert posting.url == "https://boards.greenhouse.io/meridian/jobs/56789"
 
 
-def test_google_alert_never_fabricates_company_or_location():
+def test_google_alert_never_fabricates_location():
     """Google Alerts gives a title and a free-text snippet, not a
-    structured company/location field the way a job board's own digest
-    does -- guessing one out of nearby snippet text would present an
-    invented value as if the alert had actually stated it.
+    structured location field the way a job board's own digest does --
+    guessing one out of nearby snippet text would present an invented
+    value as if the alert had actually stated it. (Company is different:
+    see `test_google_alert_extracts_title_and_resolves_wrapped_url` --
+    when the anchor's own title text confidently states one, that is not
+    a guess.)
     """
     postings = parse_alert_email(_load("google_alert.eml"))
-    assert postings[0].company is None
     assert postings[0].location is None
 
 
