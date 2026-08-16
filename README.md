@@ -41,6 +41,12 @@ Copy `.env.example` to `.env` to configure your environment. **Every variable is
 | `DATABASE_URL` | `sqlite:///data/job_huntress.db` | Local SQLite database location. |
 | `DATA_DIR` | `data` | Where job posts, exports, packets, and resume variants are stored. |
 | `LOG_LEVEL` | `INFO` | Logging verbosity. |
+| `IMAP_HOST` | unset | Optional. Enables `scan` (job-alert email ingestion). |
+| `IMAP_PORT` | `993` | IMAP port. |
+| `IMAP_USER` | unset | Mailbox username for `scan`. |
+| `IMAP_PASSWORD` | unset | An app-specific password, not your real one — see `.env.example`. Never logged. |
+| `IMAP_FOLDER` | `INBOX` | Folder `scan` reads. |
+| `IMAP_USE_SSL` | `true` | Whether to connect over `IMAP4_SSL`. |
 
 There is no model-name setting — the provider modules pick their own default model.
 
@@ -50,7 +56,7 @@ There is no model-name setting — the provider modules pick their own default m
 
 ## 🚀 What the tool does
 
-- **Ingests job leads** via manual file import, pasted text (`--stdin`), or URL fetching.
+- **Ingests job leads** via manual file import, pasted text (`--stdin`), URL fetching, or `scan`ning job-alert emails (LinkedIn, Indeed, Dice, Google Alerts) over IMAP.
 - **Parses and normalizes** job descriptions with deterministic regex and keyword rules — compensation, location, remote status, contract type, and skills are all extracted in plain Python with no network call and no AI involved. Fit scoring is likewise a deterministic rules engine.
 - **Scores role fit** based on location, compensation, skills (QA, AI/LLM, Fintech/Security).
 - **Recommends resume variants** best suited to the job requirements.
@@ -60,7 +66,7 @@ There is no model-name setting — the provider modules pick their own default m
 
 ## 💻 CLI Usage
 
-The tool provides a Command Line Interface for core operations. There are seven commands: `ingest`, `score`, `packet`, `list`, `status`, `followups`, and `export`.
+The tool provides a Command Line Interface for core operations. There are eight commands: `ingest`, `score`, `packet`, `list`, `status`, `followups`, `export`, and `scan`.
 
 ```bash
 # Ingest — from a file, from pasted text on stdin, or from a URL.
@@ -100,6 +106,20 @@ python -m app followups --due
 
 # Print a stored job's cleaned description as text
 python -m app export --job-id <id>
+
+# Ingest job-alert emails (LinkedIn, Indeed, Dice, Google Alerts) over IMAP.
+# Requires IMAP_HOST/IMAP_USER/IMAP_PASSWORD -- see Environment Variables above.
+# With none configured, this prints a setup hint and exits non-zero; every
+# other command is unaffected.
+python -m app scan                       # last 7 days, IMAP_FOLDER
+python -m app scan --since 14d --folder "Job Alerts" --limit 50
+python -m app scan --dry-run             # report what would be ingested; writes nothing
+# A posting whose real description can be fetched (ATS-hosted: Greenhouse, Lever, Workday,
+# Ashby) is scored exactly like a pasted job. A posting the fetch can't reach (LinkedIn and
+# Indeed block automated fetches by design) is stored as a scoreless stub -- no fit score is
+# ever invented for a posting whose description was never read. Paste the description later
+# (`ingest --file`/`--stdin`/`--url`) to enrich a stub into a scored lead; it dedupes onto the
+# same record rather than creating a second one. Never marks, moves, or deletes mail.
 ```
 
 **Status ladder.** Transitions are enforced and must happen in order — you cannot jump straight

@@ -1,0 +1,33 @@
+From: Dice Alerts <dicealerts@dice.com>
+To: candidate@example.com
+Subject: Your Dice job alert: Senior SDET
+Date: Sun, 16 Aug 2026 13:36:25 -0400
+Message-ID: <dice-alert-1@dice.com>
+MIME-Version: 1.0
+Content-Type: multipart/alternative;
+ boundary="===============3420036724752568692=="
+
+--===============3420036724752568692==
+Content-Type: text/plain; charset="utf-8"
+Content-Transfer-Encoding: 7bit
+
+Senior SDET at Vertex Systems - Charlotte, NC
+https://www.dice.com/job-detail/1234abcd-5678-90ef-aaaa-bbbbccccdddd
+
+--===============3420036724752568692==
+Content-Type: text/html; charset="utf-8"
+Content-Transfer-Encoding: quoted-printable
+MIME-Version: 1.0
+
+<html><body>
+<table>
+<tr>
+  <td><a href=3D"https://www.dice.com/job-detail/1234abcd-5678-90ef-aaaa-bbbb=
+ccccdddd">Senior SDET</a></td>
+  <td>Vertex Systems</td>
+  <td>Charlotte, NC</td>
+</tr>
+</table>
+</body></html>
+
+--===============3420036724752568692==--

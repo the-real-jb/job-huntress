@@ -24,6 +24,10 @@ def _no_llm_api_keys(monkeypatch):
     """
     monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
     monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    # Same reasoning, for `scan`'s IMAP settings: a developer's real .env
+    # must not leak a real mailbox credential into this suite.
+    for name in ("IMAP_HOST", "IMAP_PORT", "IMAP_USER", "IMAP_PASSWORD", "IMAP_FOLDER"):
+        monkeypatch.delenv(name, raising=False)
 
 
 def _write_posting(tmp_path):
@@ -229,3 +233,112 @@ def test_followups_lists_applied_and_follow_up_due_but_not_terminal(
     assert applied_id in output
     assert due_id in output
     assert rejected_id not in output
+
+
+# --- scan ------------------------------------------------------------------
+
+_EMAIL_FIXTURES = Path(__file__).resolve().parents[1] / "fixtures" / "emails"
+
+
+def test_scan_without_credentials_gives_a_clean_message_and_nonzero_exit(
+    tmp_path, monkeypatch, capsys
+):
+    monkeypatch.setenv("DATABASE_URL", f"sqlite:///{tmp_path}/cli.db")
+    monkeypatch.setenv("DATA_DIR", str(tmp_path))
+
+    code = main(["scan"])
+
+    err = capsys.readouterr().err
+    assert code == 1
+    assert "Traceback" not in err
+    assert "IMAP" in err
+
+
+def test_scan_missing_credentials_does_not_affect_other_commands(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("DATABASE_URL", f"sqlite:///{tmp_path}/cli.db")
+    monkeypatch.setenv("DATA_DIR", str(tmp_path))
+
+    assert main(["scan"]) == 1
+    capsys.readouterr()
+    assert main(["ingest", "--file", str(_write_posting(tmp_path))]) == 0
+
+
+class _FakeImapMailSource:
+    """Stands in for `app.ingest.email_alerts.ImapMailSource` so this
+    suite never opens a socket. `app.cli.main` constructs this exactly
+    like the real class (positional host/port/user/password, keyword
+    `use_ssl`) -- the fake just ignores every argument and always returns
+    the same one fixture message.
+    """
+
+    def __init__(self, *args, **kwargs):
+        pass
+
+    def fetch_since(self, folder, since_uid, since_date, limit):
+        from app.ingest.email_alerts import RawMailMessage
+
+        raw = (_EMAIL_FIXTURES / "linkedin_single_job.eml").read_bytes()
+        return [RawMailMessage(uid=1, raw=raw)]
+
+
+def _cli_fetch_blocked(url: str):
+    from app.ingest.job_url_parser import FetchBlocked
+
+    raise FetchBlocked(f"blocked for CLI test: {url}")
+
+
+def _set_imap_env(monkeypatch, tmp_path):
+    monkeypatch.setenv("DATABASE_URL", f"sqlite:///{tmp_path}/cli.db")
+    monkeypatch.setenv("DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("IMAP_HOST", "imap.example.com")
+    monkeypatch.setenv("IMAP_USER", "candidate@example.com")
+    monkeypatch.setenv("IMAP_PASSWORD", "an-app-specific-password")
+    monkeypatch.setattr("app.cli.ImapMailSource", _FakeImapMailSource)
+    # `scan_inbox`'s default posting-page fetcher is the real
+    # `import_from_url`, which would otherwise make a genuine network
+    # request to resolve the fixture's linkedin.com tracking link. This
+    # keeps the CLI test hermetic while still exercising the real "fetch
+    # blocked -> stub" path a real LinkedIn URL would hit in practice.
+    monkeypatch.setattr("app.services.scan_inbox.import_from_url", _cli_fetch_blocked)
+
+
+def test_scan_with_credentials_reports_a_stub_and_returns_zero(tmp_path, monkeypatch, capsys):
+    _set_imap_env(monkeypatch, tmp_path)
+
+    code = main(["scan"])
+
+    output = capsys.readouterr().out
+    assert code == 0
+    assert "Scanned 1 alert email" in output
+    assert "1 postings found" in output
+    assert "1 saved as" in output
+    assert "Stubs needing a paste:" in output
+    assert "LLM Evaluation Consultant" in output
+    assert "—" in output  # no score rendered for a stub
+
+
+def test_scan_dry_run_reports_but_writes_nothing(tmp_path, monkeypatch, capsys):
+    _set_imap_env(monkeypatch, tmp_path)
+
+    code = main(["scan", "--dry-run"])
+
+    output = capsys.readouterr().out
+    assert code == 0
+    assert "Dry run: nothing was written." in output
+
+    # A second, non-dry-run scan must still see the message as unprocessed.
+    code = main(["scan"])
+    output = capsys.readouterr().out
+    assert code == 0
+    assert "1 postings found" in output
+
+
+def test_scan_bad_since_value_reports_a_clean_error(tmp_path, monkeypatch, capsys):
+    _set_imap_env(monkeypatch, tmp_path)
+
+    code = main(["scan", "--since", "not-a-duration"])
+
+    err = capsys.readouterr().err
+    assert code == 1
+    assert "Traceback" not in err
+    assert "--since" in err

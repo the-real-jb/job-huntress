@@ -1,0 +1,31 @@
+From: LinkedIn Job Alerts <jobs-noreply@linkedin.com>
+To: candidate@example.com
+Subject: 1 new job matches your search
+Date: Sun, 16 Aug 2026 13:36:25 -0400
+Message-ID: <linkedin-single-1@linkedin.com>
+MIME-Version: 1.0
+Content-Type: multipart/alternative;
+ boundary="===============0438061982505720154=="
+
+--===============0438061982505720154==
+Content-Type: text/plain; charset="utf-8"
+Content-Transfer-Encoding: 7bit
+
+LLM Evaluation Consultant
+https://www.linkedin.com/comm/jobs/view/4999999999/?trackingId=zzz999
+
+--===============0438061982505720154==
+Content-Type: text/html; charset="utf-8"
+Content-Transfer-Encoding: quoted-printable
+MIME-Version: 1.0
+
+<html><body>
+<div class=3D"job-card">
+  <a href=3D"https://www.linkedin.com/comm/jobs/view/4999999999/?trackingId=
+=3Dzzz999">LLM Evaluation Consultant</a>
+  <div>Acme</div>
+  <div>Remote</div>
+</div>
+</body></html>
+
+--===============0438061982505720154==--
