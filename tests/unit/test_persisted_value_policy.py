@@ -28,6 +28,8 @@ def test_nested_secret_like_keys_are_rejected(value: dict[str, object]) -> None:
         "https://user:password@example.com/job",
         "https://example.com/job?token=actual-secret",
         "https://example.com/job?Access_Token=actual-secret",
+        "//user:password@example.com/job",
+        "//example.com/job?token=actual-secret",
     ],
 )
 def test_urls_with_userinfo_or_secret_query_keys_are_rejected(url: str) -> None:

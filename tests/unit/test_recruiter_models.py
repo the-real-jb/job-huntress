@@ -7,10 +7,11 @@ from uuid import UUID
 import pytest
 from alembic import command
 from alembic.config import Config
-from sqlalchemy import inspect
+from sqlalchemy import JSON, inspect
 from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session
 
+import app.tracker.recruiter_models as recruiter_models
 from app.config.settings import Settings
 from app.security.persisted_value_policy import UnsafePersistedValue
 from app.tracker.db import create_engine_for, init_db
@@ -112,11 +113,83 @@ def finding() -> AnalysisFinding:
     )
 
 
-def test_recruiter_schema_is_at_head(settings: Settings) -> None:
+def test_recruiter_model_module_defines_exact_schema_at_head(settings: Settings) -> None:
     engine = create_engine_for(settings)
     init_db(engine)
 
+    module_table_names = {
+        value.__tablename__
+        for value in vars(recruiter_models).values()
+        if isinstance(value, type)
+        and value.__module__ == recruiter_models.__name__
+        and getattr(value, "__tablename__", None) is not None
+    }
+    assert module_table_names == RECRUITER_TABLES
     assert set(inspect(engine).get_table_names()) >= RECRUITER_TABLES
+
+
+def test_recruiter_schema_has_required_columns_and_constraints(settings: Settings) -> None:
+    engine = create_engine_for(settings)
+    init_db(engine)
+    schema = inspect(engine)
+
+    scan_run_columns = {column["name"]: column for column in schema.get_columns("scan_run")}
+    assert set(scan_run_columns) == {
+        "id",
+        "invocation_id",
+        "subscription_id",
+        "status",
+        "adapter_version",
+        "config_schema_version",
+        "started_at",
+        "finished_at",
+        "counts",
+        "response_metadata",
+        "error_summary",
+    }
+    assert isinstance(scan_run_columns["response_metadata"]["type"], JSON)
+
+    def unique_column_sets(table_name: str) -> set[tuple[str, ...]]:
+        constraints = {
+            tuple(constraint["column_names"])
+            for constraint in schema.get_unique_constraints(table_name)
+        }
+        indexes = {
+            tuple(index["column_names"])
+            for index in schema.get_indexes(table_name)
+            if index["unique"]
+        }
+        return constraints | indexes
+
+    assert unique_column_sets("source_posting") == {
+        ("source_definition_id", "external_id"),
+    }
+    assert unique_column_sets("posting_snapshot") == {
+        ("source_posting_id", "original_content_hash"),
+    }
+    assert unique_column_sets("job_lead_source_link") == {("source_posting_id",)}
+    assert unique_column_sets("scan_observation") == {("scan_run_id", "source_posting_id")}
+    assert unique_column_sets("analysis_finding") == {("analysis_key",)}
+    assert unique_column_sets("analysis_finding_input") == {
+        ("analysis_finding_id", "position"),
+    }
+    assert schema.get_pk_constraint("job_lead_source_link")["constrained_columns"] == [
+        "job_lead_id"
+    ]
+
+    link_foreign_keys = {
+        (
+            tuple(foreign_key["constrained_columns"]),
+            foreign_key["referred_table"],
+            tuple(foreign_key["referred_columns"]),
+        )
+        for foreign_key in schema.get_foreign_keys("job_lead_source_link")
+    }
+    assert link_foreign_keys == {
+        (("current_snapshot_id",), "posting_snapshot", ("id",)),
+        (("job_lead_id",), "joblead", ("id",)),
+        (("source_posting_id",), "source_posting", ("id",)),
+    }
 
 
 def test_recruiter_ids_are_full_uuids_and_timestamps_are_utc() -> None:
@@ -186,6 +259,8 @@ def test_job_lead_source_link_is_one_to_one(settings: Settings) -> None:
 
 
 UnsafeModelFactory = Callable[[dict[str, object]], object]
+PersistedJsonModel = SourceDefinition | SourceSubscription | ScanRun
+PersistedModelFactory = Callable[[], PersistedJsonModel]
 
 
 @pytest.mark.parametrize(
@@ -210,6 +285,101 @@ def test_persisted_json_fields_reject_unsafe_values_during_construction(
 ) -> None:
     with pytest.raises(UnsafePersistedValue):
         factory(unsafe_value)
+
+
+@pytest.mark.parametrize(
+    ("factory", "field_name"),
+    [
+        (
+            lambda: source_definition(id="assignment-source", config_json={"safe": True}),
+            "config_json",
+        ),
+        (
+            lambda: source_subscription(id="assignment-subscription", query_json={"safe": True}),
+            "query_json",
+        ),
+        (
+            lambda: scan_run(id="assignment-run", response_metadata={"safe": True}),
+            "response_metadata",
+        ),
+    ],
+    ids=["source-definition", "source-subscription", "scan-run"],
+)
+def test_persisted_json_fields_reject_unsafe_assignment(
+    factory: PersistedModelFactory,
+    field_name: str,
+) -> None:
+    model = factory()
+
+    with pytest.raises(UnsafePersistedValue):
+        setattr(model, field_name, {"nested": {"Authorization": "Bearer actual-secret"}})
+
+
+@pytest.mark.parametrize(
+    ("factory", "field_name"),
+    [
+        (
+            lambda: source_definition(id="mutated-source", config_json={"safe": True}),
+            "config_json",
+        ),
+        (
+            lambda: source_subscription(
+                id="mutated-subscription",
+                source_definition_id="parent-source",
+                query_json={"safe": True},
+            ),
+            "query_json",
+        ),
+        (
+            lambda: scan_run(
+                id="mutated-run",
+                invocation_id="parent-invocation",
+                subscription_id="parent-subscription",
+                response_metadata={"safe": True},
+            ),
+            "response_metadata",
+        ),
+    ],
+    ids=["source-definition", "source-subscription", "scan-run"],
+)
+def test_in_place_persisted_json_mutation_is_rejected_before_flush(
+    settings: Settings,
+    factory: PersistedModelFactory,
+    field_name: str,
+) -> None:
+    engine = create_engine_for(settings)
+    init_db(engine)
+    model = factory()
+    model_id = model.id
+
+    with Session(engine) as session:
+        if isinstance(model, SourceSubscription):
+            session.add(source_definition(id="parent-source"))
+            session.commit()
+        elif isinstance(model, ScanRun):
+            session.add(source_definition(id="parent-source"))
+            session.commit()
+            session.add_all(
+                [
+                    source_subscription(
+                        id="parent-subscription",
+                        source_definition_id="parent-source",
+                    ),
+                    ScanInvocation(id="parent-invocation", trigger="manual"),
+                ]
+            )
+            session.commit()
+
+        session.add(model)
+        persisted_json = getattr(model, field_name)
+        persisted_json["nested"] = {"Authorization": "Bearer actual-secret"}
+
+        with pytest.raises(UnsafePersistedValue):
+            session.flush()
+        session.rollback()
+
+    with Session(engine) as session:
+        assert session.get(type(model), model_id) is None
 
 
 def test_validated_json_fields_round_trip_unchanged(settings: Settings) -> None:
