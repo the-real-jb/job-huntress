@@ -126,3 +126,46 @@ def test_registry_rejects_unknown_id_and_demo_rejects_checkpoints() -> None:
             ScanRequest(subscription_id="demo-default", config=SourceConfig()),
             SourceCheckpoint(cursor="demo-b"),
         )
+
+
+def test_registry_safe_scan_quarantines_before_callers_can_analyze(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.sources import demo
+    from app.sources.registry import ConnectorRegistry
+
+    def unsafe_item(*args: object, **kwargs: object) -> DiscoveredPosting:
+        return DiscoveredPosting(
+            external_id="unsafe",
+            canonical_url="https://demo.invalid/jobs/unsafe",
+            raw_text="password=not-safe",
+            fetched_at=FIXED_NOW,
+        )
+
+    monkeypatch.setattr(demo, "_load_demo_item", unsafe_item)
+    registry = ConnectorRegistry()
+    registry.register(demo.DemoConnector(clock=lambda: FIXED_NOW))
+
+    with pytest.raises(QuarantinedPosting):
+        registry.scan_safely(
+            "demo",
+            ScanRequest(subscription_id="demo-default", config=SourceConfig()),
+            None,
+            SourcePolicy(access_method=AccessMethod.DEMO, reviewed_at=FIXED_NOW),
+        )
+
+
+def test_demo_safe_scan_rejects_non_demo_policies() -> None:
+    from app.sources.demo import DemoConnector
+
+    with pytest.raises(SourcePolicyError):
+        DemoConnector(clock=lambda: FIXED_NOW).scan_safely(
+            ScanRequest(subscription_id="demo-default", config=SourceConfig()),
+            None,
+            SourcePolicy(
+                access_method=AccessMethod.OFFICIAL_API,
+                policy_terms_url="https://example.test/terms",
+                reviewed_at=FIXED_NOW,
+                review_expires_at=FIXED_NOW.replace(year=2027),
+            ),
+        )

@@ -5,7 +5,12 @@ from datetime import UTC, datetime
 from importlib.resources import files
 
 from app.security.posting_sanitizer import SanitizedPosting, sanitize_posting
-from app.security.source_policy import SourcePolicy, validate_source_policy
+from app.security.source_policy import (
+    AccessMethod,
+    SourcePolicy,
+    SourcePolicyError,
+    validate_source_policy,
+)
 from app.sources.contracts import (
     DiscoveredPosting,
     ScanPage,
@@ -63,6 +68,8 @@ class DemoConnector:
     ) -> tuple[SanitizedPosting, ...]:
         """Validate source access and sanitize every raw item before downstream use."""
         now = self._clock()
+        if policy.access_method is not AccessMethod.DEMO:
+            raise SourcePolicyError("demo connector requires a demo source policy")
         validate_source_policy(policy, now=now)
         self.validate(request.config)
         if checkpoint is not None:

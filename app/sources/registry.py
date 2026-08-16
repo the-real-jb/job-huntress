@@ -1,6 +1,10 @@
-"""Explicit source connector registration with clear lookup failures."""
+"""Explicit registration and safe orchestration for source connectors."""
 
-from app.sources.contracts import SourceConnector
+from typing import Protocol, runtime_checkable
+
+from app.security.posting_sanitizer import SanitizedPosting
+from app.security.source_policy import SourcePolicy
+from app.sources.contracts import ScanRequest, SourceCheckpoint, SourceConnector
 
 
 class DuplicateConnectorError(ValueError):
@@ -9,6 +13,22 @@ class DuplicateConnectorError(ValueError):
 
 class UnknownConnectorError(LookupError):
     """Raised when no connector has been registered for an ID."""
+
+
+class UnsafeConnectorError(TypeError):
+    """Raised when a registered connector has no sanitizing orchestration path."""
+
+
+@runtime_checkable
+class SafeSourceConnector(Protocol):
+    source_id: str
+
+    def scan_safely(
+        self,
+        request: ScanRequest,
+        checkpoint: SourceCheckpoint | None,
+        policy: SourcePolicy,
+    ) -> tuple[SanitizedPosting, ...]: ...
 
 
 class ConnectorRegistry:
@@ -25,3 +45,16 @@ class ConnectorRegistry:
             return self._connectors[source_id]
         except KeyError as exc:
             raise UnknownConnectorError(source_id) from exc
+
+    def scan_safely(
+        self,
+        source_id: str,
+        request: ScanRequest,
+        checkpoint: SourceCheckpoint | None,
+        policy: SourcePolicy,
+    ) -> tuple[SanitizedPosting, ...]:
+        """Run the registry-facing path that must sanitize before caller use."""
+        connector = self.get(source_id)
+        if connector.source_id != source_id or not isinstance(connector, SafeSourceConnector):
+            raise UnsafeConnectorError(source_id)
+        return connector.scan_safely(request, checkpoint, policy)
