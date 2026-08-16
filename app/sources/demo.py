@@ -4,6 +4,8 @@ from collections.abc import Callable
 from datetime import UTC, datetime
 from importlib.resources import files
 
+from app.security.posting_sanitizer import SanitizedPosting, sanitize_posting
+from app.security.source_policy import SourcePolicy, validate_source_policy
 from app.sources.contracts import (
     DiscoveredPosting,
     ScanPage,
@@ -25,6 +27,10 @@ class InvalidSourceConfig(ValueError):
     """Raised when the offline demo receives options it does not support."""
 
 
+class InvalidSourceCheckpoint(ValueError):
+    """Raised because the one-page demo has no resumable cursor."""
+
+
 def utc_now() -> datetime:
     return datetime.now(UTC)
 
@@ -44,9 +50,31 @@ class DemoConnector:
 
     def scan(self, request: ScanRequest, checkpoint: SourceCheckpoint | None) -> ScanPage:
         self.validate(request.config)
-        fetched_at = self._clock()
-        items = tuple(_load_demo_item(*item, fetched_at=fetched_at) for item in _ITEMS)
+        if checkpoint is not None:
+            raise InvalidSourceCheckpoint("demo connector does not support checkpoints")
+        items = self._raw_items(self._clock())
         return ScanPage(items=items, exhausted=True)
+
+    def scan_safely(
+        self,
+        request: ScanRequest,
+        checkpoint: SourceCheckpoint | None,
+        policy: SourcePolicy,
+    ) -> tuple[SanitizedPosting, ...]:
+        """Validate source access and sanitize every raw item before downstream use."""
+        now = self._clock()
+        validate_source_policy(policy, now=now)
+        self.validate(request.config)
+        if checkpoint is not None:
+            raise InvalidSourceCheckpoint("demo connector does not support checkpoints")
+        return tuple(
+            sanitize_posting(item, retained_fields=policy.retained_fields)
+            for item in self._raw_items(now)
+        )
+
+    @staticmethod
+    def _raw_items(fetched_at: datetime) -> tuple[DiscoveredPosting, ...]:
+        return tuple(_load_demo_item(*item, fetched_at=fetched_at) for item in _ITEMS)
 
 
 def _load_demo_item(
