@@ -77,3 +77,38 @@ def test_discovered_posting_and_checkpoint_capture_scan_inputs() -> None:
 
     assert posting.fetched_at == fetched_at
     assert checkpoint.cursor == "next-page"
+
+
+def test_source_config_cannot_be_mutated_after_validation() -> None:
+    original_options = {"nested": {"team": "QA"}, "locations": ["Remote"]}
+    original_refs = {"api_key": "ADZUNA_API_KEY"}
+    config = SourceConfig(options=original_options, env_refs=original_refs)
+
+    original_options["nested"]["Authorization"] = "Bearer actual-secret"
+    original_refs["api_key"] = "actual-secret"
+
+    assert config.options == {"locations": ["Remote"], "nested": {"team": "QA"}}
+    assert config.env_refs == {"api_key": "ADZUNA_API_KEY"}
+    with pytest.raises(TypeError):
+        config.options["token"] = "actual-secret"
+    with pytest.raises(TypeError):
+        config.options["nested"]["Authorization"] = "Bearer actual-secret"
+    with pytest.raises(TypeError):
+        config.options["locations"].append("On-site")
+    with pytest.raises(TypeError):
+        config.env_refs["api_key"] = "actual-secret"
+
+
+def test_scan_response_metadata_cannot_be_mutated_after_validation() -> None:
+    original = {"nested": {"page": 1}, "items": ["safe"]}
+    page = ScanPage(items=(), exhausted=True, response_metadata=original)
+
+    original["nested"]["accessToken"] = "actual-secret"
+
+    assert page.response_metadata == {"items": ["safe"], "nested": {"page": 1}}
+    with pytest.raises(TypeError):
+        page.response_metadata["token"] = "actual-secret"
+    with pytest.raises(TypeError):
+        page.response_metadata["nested"]["Authorization"] = "actual-secret"
+    with pytest.raises(TypeError):
+        page.response_metadata["items"].append("unsafe")

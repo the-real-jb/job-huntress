@@ -28,8 +28,8 @@ class QuarantinedPosting(ValueError):
 
     def __init__(self, reason: str, *, external_id: str) -> None:
         self.reason = reason
-        self.external_id = external_id
-        super().__init__(f"{reason} (source item {external_id})")
+        self.external_id_hash = sha256(external_id.encode()).hexdigest()
+        super().__init__(reason)
 
 
 class UnsafeSourceUrl(ValueError):
@@ -59,7 +59,7 @@ def contains_secret_material(value: JsonValue) -> bool:
             is_secret_field(name) or contains_secret_material(child)
             for name, child in value.items()
         )
-    if isinstance(value, list):
+    if isinstance(value, list | tuple):
         return any(contains_secret_material(child) for child in value)
     if isinstance(value, str):
         return bool(
@@ -114,7 +114,7 @@ def sanitize_posting(
 def _sanitize_json(value: JsonValue) -> JsonValue:
     if isinstance(value, str):
         return redact(value)
-    if isinstance(value, list):
+    if isinstance(value, list | tuple):
         return [_sanitize_json(item) for item in value]
     if isinstance(value, dict):
         return {
@@ -130,10 +130,18 @@ def _clean_url(value: str) -> str:
         parts = urlsplit(value)
     except ValueError:
         raise UnsafeSourceUrl("source URL is invalid") from None
+    if parts.scheme.casefold() not in {"http", "https"} or not parts.netloc:
+        raise UnsafeSourceUrl("source URL must be absolute HTTP(S)")
     if parts.username is not None or parts.password is not None:
         raise UnsafeSourceUrl("URL userinfo is prohibited")
+    try:
+        if parts.hostname is None:
+            raise UnsafeSourceUrl("source URL requires a host")
+        _ = parts.port
+    except ValueError:
+        raise UnsafeSourceUrl("source URL is invalid") from None
     safe_query = [
-        (key, item)
+        (key, redact(item))
         for key, item in parse_qsl(parts.query, keep_blank_values=True)
         if not key.casefold().startswith("utm_") and not is_secret_field(key)
     ]

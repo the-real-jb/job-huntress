@@ -1,4 +1,5 @@
 from datetime import UTC, datetime
+from urllib.parse import parse_qs, urlsplit
 
 import pytest
 
@@ -64,8 +65,22 @@ def test_sanitizer_quarantines_secret_material_before_persistence(
             posting(raw_text=text, raw_payload=payload), retained_fields=frozenset()
         )
 
-    assert caught.value.external_id == "job-1"
     assert "actual-secret" not in str(caught.value)
+    assert caught.value.external_id_hash
+
+
+def test_quarantine_message_never_includes_unvalidated_external_id() -> None:
+    unsafe_identity = "Authorization: Bearer identity-secret"
+
+    with pytest.raises(QuarantinedPosting) as caught:
+        sanitize_posting(
+            posting(external_id=unsafe_identity, raw_text="api_key=actual-secret"),
+            retained_fields=frozenset(),
+        )
+
+    assert str(caught.value) == "posting contains secret material"
+    assert unsafe_identity not in str(caught.value)
+    assert not hasattr(caught.value, "external_id")
 
 
 def test_posting_text_limit_accepts_exact_boundary_and_quarantines_one_more_byte() -> None:
@@ -88,6 +103,55 @@ def test_url_userinfo_is_rejected_without_exposing_credentials() -> None:
         sanitize_posting(posting(canonical_url=value), retained_fields=frozenset())
 
     assert "actual-secret" not in str(caught.value)
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "",
+        "/relative/job",
+        "//jobs.example/job",
+        "jobs.example/job",
+        "javascript:alert(1)",
+        "ftp://jobs.example/job",
+    ],
+)
+def test_only_absolute_http_source_urls_are_accepted(url: str) -> None:
+    with pytest.raises(UnsafeSourceUrl):
+        sanitize_posting(posting(canonical_url=url), retained_fields=frozenset())
+
+
+def test_direct_url_must_also_be_an_absolute_http_url() -> None:
+    with pytest.raises(UnsafeSourceUrl):
+        sanitize_posting(
+            posting(direct_url="//jobs.example/apply"), retained_fields=frozenset()
+        )
+
+
+def test_url_query_values_are_redacted_without_dropping_safe_values() -> None:
+    result = sanitize_posting(
+        posting(
+            canonical_url=(
+                "https://jobs.example/1?lang=en&email=recruiter%40example.com"
+                "&phone=864-555-1234"
+            ),
+            direct_url=(
+                "https://jobs.example/apply?ref=board&contact=talent%40example.com"
+            ),
+        ),
+        retained_fields=frozenset(),
+    )
+
+    canonical_query = parse_qs(urlsplit(result.canonical_url).query)
+    direct_query = parse_qs(urlsplit(result.direct_url or "").query)
+    assert canonical_query == {
+        "email": ["[EMAIL]"],
+        "lang": ["en"],
+        "phone": ["[PHONE]"],
+    }
+    assert direct_query == {"contact": ["[EMAIL]"], "ref": ["board"]}
+    assert "recruiter@example.com" not in result.model_dump_json()
+    assert "864-555-1234" not in result.model_dump_json()
 
 
 def test_hashes_are_deterministic_and_distinguish_original_from_stored_content() -> None:
