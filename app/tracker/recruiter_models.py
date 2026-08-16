@@ -3,7 +3,8 @@ from datetime import datetime, timezone
 from typing import Any, cast
 
 from pydantic import field_validator
-from sqlalchemy import JSON, Column, UniqueConstraint
+from sqlalchemy import JSON, Column, UniqueConstraint, event
+from sqlalchemy.orm import Session as SQLAlchemySession
 from sqlmodel import Field, SQLModel
 
 from app.security.persisted_value_policy import (
@@ -11,6 +12,7 @@ from app.security.persisted_value_policy import (
     UnsafePersistedValue,
     validate_persisted_json,
 )
+from app.tracker.mutable_json import NestedMutableDict
 
 
 def new_uuid() -> str:
@@ -30,6 +32,8 @@ def _validated_mapping(value: object, *, context: str) -> dict[str, Any]:
 
 class SourceDefinition(SQLModel, table=True):
     __tablename__ = "source_definition"
+    model_config = SQLModel.model_config.copy()
+    model_config["validate_assignment"] = True
 
     id: str = Field(primary_key=True)
     adapter_kind: str
@@ -41,7 +45,10 @@ class SourceDefinition(SQLModel, table=True):
     source_url: str | None = None
     policy_terms_url: str | None = None
     enabled: bool = False
-    config_json: dict[str, Any] = Field(default_factory=dict, sa_column=Column(JSON))
+    config_json: dict[str, Any] = Field(
+        default_factory=dict,
+        sa_column=Column(NestedMutableDict.as_mutable(JSON)),
+    )
     retained_fields: list[str] = Field(default_factory=list, sa_column=Column(JSON))
     policy_reviewed_at: datetime | None = None
     policy_review_expires_at: datetime | None = None
@@ -60,11 +67,16 @@ class SourceDefinition(SQLModel, table=True):
 
 class SourceSubscription(SQLModel, table=True):
     __tablename__ = "source_subscription"
+    model_config = SQLModel.model_config.copy()
+    model_config["validate_assignment"] = True
 
     id: str = Field(primary_key=True)
     source_definition_id: str = Field(foreign_key="source_definition.id", index=True)
     name: str
-    query_json: dict[str, Any] = Field(default_factory=dict, sa_column=Column(JSON))
+    query_json: dict[str, Any] = Field(
+        default_factory=dict,
+        sa_column=Column(NestedMutableDict.as_mutable(JSON)),
+    )
     enabled: bool = False
     created_at: datetime = Field(default_factory=utc_now)
 
@@ -93,6 +105,8 @@ class ScanInvocation(SQLModel, table=True):
 
 class ScanRun(SQLModel, table=True):
     __tablename__ = "scan_run"
+    model_config = SQLModel.model_config.copy()
+    model_config["validate_assignment"] = True
 
     id: str = Field(default_factory=new_uuid, primary_key=True)
     invocation_id: str = Field(foreign_key="scan_invocation.id", index=True)
@@ -103,7 +117,10 @@ class ScanRun(SQLModel, table=True):
     started_at: datetime = Field(default_factory=utc_now)
     finished_at: datetime | None = None
     counts: dict[str, int] = Field(default_factory=dict, sa_column=Column(JSON))
-    response_metadata: dict[str, JsonValue] = Field(default_factory=dict, sa_column=Column(JSON))
+    response_metadata: dict[str, JsonValue] = Field(
+        default_factory=dict,
+        sa_column=Column(NestedMutableDict.as_mutable(JSON)),
+    )
     error_summary: str | None = None
 
     def __init__(self, **data: Any) -> None:
@@ -228,3 +245,20 @@ class OutboxEvent(SQLModel, table=True):
     attempts: int = 0
     created_at: datetime = Field(default_factory=utc_now)
     delivered_at: datetime | None = None
+
+
+def _validate_persisted_json_before_flush(
+    session: SQLAlchemySession,
+    _flush_context: object,
+    _instances: object,
+) -> None:
+    for instance in session.new.union(session.dirty):
+        if isinstance(instance, SourceDefinition):
+            _validated_mapping(instance.config_json, context="config")
+        elif isinstance(instance, SourceSubscription):
+            _validated_mapping(instance.query_json, context="query")
+        elif isinstance(instance, ScanRun):
+            _validated_mapping(instance.response_metadata, context="metadata")
+
+
+event.listen(SQLAlchemySession, "before_flush", _validate_persisted_json_before_flush)

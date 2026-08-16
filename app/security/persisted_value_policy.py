@@ -19,10 +19,10 @@ def _reject_unsafe_url(value: str, *, context: str) -> None:
     try:
         parsed = urlsplit(value)
     except ValueError:
-        if "://" in value:
+        if "://" in value or value.startswith("//"):
             raise UnsafePersistedValue(f"{context} contains an unsafe URL") from None
         return
-    if not parsed.scheme or not parsed.netloc:
+    if not parsed.netloc:
         return
     if parsed.username is not None or parsed.password is not None:
         raise UnsafePersistedValue(f"{context} contains URL userinfo")

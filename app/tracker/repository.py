@@ -1,7 +1,9 @@
+from datetime import datetime
+
 from sqlmodel import Session, col, select
 
 from app.domain.enums import ApplicationStatus
-from app.tracker.models import ApplicationPacketRow, AuditEvent, JobLead
+from app.tracker.models import ApplicationPacketRow, AuditEvent, EmailScanState, JobLead
 
 
 class JobRepository:
@@ -71,3 +73,42 @@ class JobRepository:
     def add_audit(self, event: AuditEvent) -> None:
         self.session.add(event)
         self.session.commit()
+
+    def get_scan_state(
+        self, imap_host: str, imap_user: str, folder: str
+    ) -> EmailScanState | None:
+        statement = select(EmailScanState).where(
+            EmailScanState.imap_host == imap_host,
+            EmailScanState.imap_user == imap_user,
+            EmailScanState.folder == folder,
+        )
+        return self.session.exec(statement).first()
+
+    def save_scan_state(
+        self, imap_host: str, imap_user: str, folder: str, last_seen_uid: int
+    ) -> EmailScanState:
+        """Create or update the (host, user, folder) row with `last_seen_uid`.
+
+        `last_seen_uid` must be the *highest* UID processed so far, never a
+        lower value -- callers (see `app.services.scan_inbox.scan_inbox`)
+        already track that via a running max, so this always overwrites
+        rather than merging, matching one row per mailbox folder.
+        """
+        existing = self.get_scan_state(imap_host, imap_user, folder)
+        if existing is not None:
+            existing.last_seen_uid = last_seen_uid
+            existing.last_scanned_at = datetime.now()
+            self.session.add(existing)
+            self.session.commit()
+            self.session.refresh(existing)
+            return existing
+        state = EmailScanState(
+            imap_host=imap_host,
+            imap_user=imap_user,
+            folder=folder,
+            last_seen_uid=last_seen_uid,
+        )
+        self.session.add(state)
+        self.session.commit()
+        self.session.refresh(state)
+        return state

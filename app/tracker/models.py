@@ -2,7 +2,7 @@ import uuid
 from datetime import date, datetime
 from typing import Any
 
-from sqlalchemy import JSON, Column
+from sqlalchemy import JSON, Column, UniqueConstraint
 from sqlmodel import Field, SQLModel
 
 from app.domain.enums import ApplicationStatus
@@ -67,3 +67,28 @@ class AuditEvent(SQLModel, table=True):
 class SchemaVersion(SQLModel, table=True):
     id: int = Field(default=1, primary_key=True)
     version: int = 1
+
+
+class EmailScanState(SQLModel, table=True):
+    """The last IMAP UID `scan` has already processed for one (host, user,
+    folder) triple.
+
+    This -- not a general job queue -- is deliberately the entire
+    persistence footprint `scan`'s IMAP side needs: `email_alerts.
+    MailSource.fetch_since` takes `since_uid` and returns only messages
+    with a strictly greater UID, so remembering one integer per mailbox
+    folder is enough to avoid re-parsing the whole folder on every run.
+    Cross-message deduplication (the same posting re-sent in tomorrow's
+    digest) is a completely separate concern already handled by
+    `app.ingest.dedupe.find_existing` against `JobLead`, not by this table.
+    """
+
+    __tablename__ = "email_scan_state"
+    __table_args__ = (UniqueConstraint("imap_host", "imap_user", "folder"),)
+
+    id: str = Field(default_factory=_new_id, primary_key=True)
+    imap_host: str
+    imap_user: str
+    folder: str
+    last_seen_uid: int = 0
+    last_scanned_at: datetime = Field(default_factory=datetime.now)

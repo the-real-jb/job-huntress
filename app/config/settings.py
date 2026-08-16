@@ -50,6 +50,17 @@ class Settings(BaseSettings):
     data_dir: Path = Path("data")
     log_level: str = "INFO"
 
+    # IMAP for `scan` (job-alert email ingestion). All optional -- the core
+    # loop (ingest/score/packet/list/...) never touches these. `imap_password`
+    # is a secret: never log it, never print it, never put it in an audit
+    # payload. See `app.security.pii_redaction`/`app.security.secret_fields`.
+    imap_host: str | None = None
+    imap_port: int = 993
+    imap_user: str | None = None
+    imap_password: str | None = None
+    imap_folder: str = "INBOX"
+    imap_use_ssl: bool = True
+
     @model_validator(mode="after")
     def _anchor_relative_paths_to_repo_root(self) -> Self:
         """Resolve a relative `data_dir`/`database_url` against the repo root.
@@ -73,6 +84,20 @@ class Settings(BaseSettings):
         if self.llm_provider == "openai":
             return self.openai_api_key is not None
         return False
+
+    @property
+    def has_imap(self) -> bool:
+        """Whether enough IMAP settings are present for `scan` to run at all.
+
+        `imap_port`/`imap_folder`/`imap_use_ssl` all have usable defaults,
+        so only host/user/password -- the three values with no sane
+        default -- gate this.
+        """
+        return (
+            self.imap_host is not None
+            and self.imap_user is not None
+            and self.imap_password is not None
+        )
 
 
 @lru_cache

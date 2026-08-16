@@ -32,6 +32,27 @@ class Compensation(BaseModel):
     annual_max: float | None = None
 
 
+class AlertPosting(BaseModel):
+    """A single job posting extracted from a job-alert email digest.
+
+    Carries only what the alert itself stated -- title, company, location,
+    and the link -- and never more; `app.ingest.email_alerts.parse_alert_
+    email` must not guess or fabricate a missing field. `source` is the
+    alert *provider* that sent the digest (e.g. "linkedin", "indeed",
+    "dice", "google_alerts", "generic"), which is a different concept from
+    `app.ingest.source_normalizer.normalize_source`'s board label for
+    `url` -- a Google Alert can link to a Greenhouse posting, so the two
+    labels commonly disagree, and both are meaningful for their own
+    purpose.
+    """
+
+    title: str
+    company: str | None = None
+    location: str | None = None
+    url: str | None = None
+    source: str
+
+
 class ParsedJob(BaseModel):
     role_title: str | None = None
     company: str | None = None
