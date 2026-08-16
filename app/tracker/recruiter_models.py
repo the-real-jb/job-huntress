@@ -4,6 +4,7 @@ from typing import Any, cast
 
 from pydantic import field_validator
 from sqlalchemy import JSON, Column, UniqueConstraint, event
+from sqlalchemy.ext.mutable import MutableDict
 from sqlalchemy.orm import Session as SQLAlchemySession
 from sqlmodel import Field, SQLModel
 
@@ -44,7 +45,10 @@ class SourceDefinition(SQLModel, table=True):
     source_url: str | None = None
     policy_terms_url: str | None = None
     enabled: bool = False
-    config_json: dict[str, Any] = Field(default_factory=dict, sa_column=Column(JSON))
+    config_json: dict[str, Any] = Field(
+        default_factory=dict,
+        sa_column=Column(MutableDict.as_mutable(JSON)),
+    )
     retained_fields: list[str] = Field(default_factory=list, sa_column=Column(JSON))
     policy_reviewed_at: datetime | None = None
     policy_review_expires_at: datetime | None = None
@@ -69,7 +73,10 @@ class SourceSubscription(SQLModel, table=True):
     id: str = Field(primary_key=True)
     source_definition_id: str = Field(foreign_key="source_definition.id", index=True)
     name: str
-    query_json: dict[str, Any] = Field(default_factory=dict, sa_column=Column(JSON))
+    query_json: dict[str, Any] = Field(
+        default_factory=dict,
+        sa_column=Column(MutableDict.as_mutable(JSON)),
+    )
     enabled: bool = False
     created_at: datetime = Field(default_factory=utc_now)
 
@@ -110,7 +117,10 @@ class ScanRun(SQLModel, table=True):
     started_at: datetime = Field(default_factory=utc_now)
     finished_at: datetime | None = None
     counts: dict[str, int] = Field(default_factory=dict, sa_column=Column(JSON))
-    response_metadata: dict[str, JsonValue] = Field(default_factory=dict, sa_column=Column(JSON))
+    response_metadata: dict[str, JsonValue] = Field(
+        default_factory=dict,
+        sa_column=Column(MutableDict.as_mutable(JSON)),
+    )
     error_summary: str | None = None
 
     def __init__(self, **data: Any) -> None:
