@@ -169,3 +169,13 @@ def test_demo_safe_scan_rejects_non_demo_policies() -> None:
                 review_expires_at=FIXED_NOW.replace(year=2027),
             ),
         )
+
+
+def test_registry_get_exposes_no_raw_scan_bypass() -> None:
+    from app.sources.demo import DemoConnector
+    from app.sources.registry import ConnectorRegistry
+
+    registry = ConnectorRegistry()
+    registry.register(DemoConnector(clock=lambda: FIXED_NOW))
+
+    assert not hasattr(registry.get("demo"), "scan")

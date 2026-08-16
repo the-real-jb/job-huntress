@@ -1,5 +1,7 @@
 """Explicit registration and safe orchestration for source connectors."""
 
+from __future__ import annotations
+
 from typing import Protocol, runtime_checkable
 
 from app.security.posting_sanitizer import SanitizedPosting
@@ -31,6 +33,22 @@ class SafeSourceConnector(Protocol):
     ) -> tuple[SanitizedPosting, ...]: ...
 
 
+class RegisteredConnector:
+    """Public safe facade; intentionally has no raw ``scan`` method."""
+
+    def __init__(self, registry: ConnectorRegistry, source_id: str) -> None:
+        self._registry = registry
+        self.source_id = source_id
+
+    def scan_safely(
+        self,
+        request: ScanRequest,
+        checkpoint: SourceCheckpoint | None,
+        policy: SourcePolicy,
+    ) -> tuple[SanitizedPosting, ...]:
+        return self._registry.scan_safely(self.source_id, request, checkpoint, policy)
+
+
 class ConnectorRegistry:
     def __init__(self) -> None:
         self._connectors: dict[str, SourceConnector] = {}
@@ -40,11 +58,16 @@ class ConnectorRegistry:
             raise DuplicateConnectorError(connector.source_id)
         self._connectors[connector.source_id] = connector
 
-    def get(self, source_id: str) -> SourceConnector:
+    def _get_raw(self, source_id: str) -> SourceConnector:
         try:
             return self._connectors[source_id]
         except KeyError as exc:
             raise UnknownConnectorError(source_id) from exc
+
+    def get(self, source_id: str) -> RegisteredConnector:
+        """Return a safe facade rather than the raw low-level connector protocol."""
+        self._get_raw(source_id)
+        return RegisteredConnector(self, source_id)
 
     def scan_safely(
         self,
@@ -54,7 +77,7 @@ class ConnectorRegistry:
         policy: SourcePolicy,
     ) -> tuple[SanitizedPosting, ...]:
         """Run the registry-facing path that must sanitize before caller use."""
-        connector = self.get(source_id)
+        connector = self._get_raw(source_id)
         if connector.source_id != source_id or not isinstance(connector, SafeSourceConnector):
             raise UnsafeConnectorError(source_id)
         return connector.scan_safely(request, checkpoint, policy)
