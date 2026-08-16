@@ -42,7 +42,7 @@ def import_and_score(
         )
         return existing
 
-    saved = repo.add(analysis.lead)
+    saved = repo.add(analysis.lead.to_job_lead())
 
     audit.record(EventType.JOB_IMPORTED, job_lead_id=saved.id, source=raw.source)
     audit.record(

@@ -81,3 +81,37 @@ def test_finding_drafts_are_immutable(rules, variants) -> None:
 
     with pytest.raises(ValidationError):
         finding.kind = "changed"
+
+
+def test_analysis_repeated_input_is_fully_deterministic(rules, variants) -> None:
+    raw = RawSource(
+        source="demo",
+        source_url="https://jobs.example/ai-quality-engineer",
+        raw_text=POSTING,
+        fetched_at=datetime(2026, 8, 3, 12, 30, tzinfo=UTC),
+    )
+
+    first = analyze_posting(raw, rules, variants)
+    second = analyze_posting(raw, rules, variants)
+
+    assert first.model_dump() == second.model_dump()
+    assert first.lead.date_found.isoformat() == "2026-08-03"
+
+
+def test_analysis_output_rejects_nested_mutation(rules, variants) -> None:
+    result = analyze_posting(raw_posting(), rules, variants)
+
+    with pytest.raises((TypeError, AttributeError, ValidationError)):
+        result.findings[0].payload["description_raw"] = "changed"
+    with pytest.raises((TypeError, AttributeError, ValidationError)):
+        result.findings[0].payload["matched_skills"]["ai_llm"].append("changed")
+    with pytest.raises((TypeError, AttributeError, ValidationError)):
+        result.parsed_job.matched_skills["ai_llm"].append("changed")
+    with pytest.raises((TypeError, AttributeError, ValidationError)):
+        result.fit.components[0].matched_terms.append("changed")
+    with pytest.raises((TypeError, AttributeError, ValidationError)):
+        result.risk.red_flags.append("changed")
+    with pytest.raises((TypeError, AttributeError, ValidationError)):
+        result.lead.red_flags.append("changed")
+    with pytest.raises((TypeError, AttributeError, ValidationError)):
+        result.lead.source = "changed"

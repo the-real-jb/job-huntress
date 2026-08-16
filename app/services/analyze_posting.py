@@ -1,7 +1,15 @@
 """Pure, deterministic composition of posting parsing and scoring."""
 
 from app.documents.resume_variant_selector import select_variant
-from app.domain.analysis import AnalyzedPosting, FindingDraft
+from app.domain.analysis import (
+    AnalyzedPosting,
+    FindingDraft,
+    FrozenFitResult,
+    FrozenParsedJob,
+    FrozenRedFlagResult,
+    FrozenVariantChoice,
+    JobLeadDraft,
+)
 from app.domain.content_hash import canonical_json_hash
 from app.domain.job import ParsedJob, RawSource
 from app.domain.scoring import FitResult, RedFlagResult
@@ -10,7 +18,6 @@ from app.parsing.job_parser import parse_job
 from app.scoring.fit_score import score_job
 from app.scoring.red_flags import detect_red_flags
 from app.scoring.scoring_rules import ScoringRules
-from app.tracker.models import JobLead
 
 
 def analyze_posting(
@@ -23,15 +30,17 @@ def analyze_posting(
 ) -> AnalyzedPosting:
     """Analyze one posting without persistence, logging, network, or LLM I/O."""
     parsed = parse_job(raw, rules)
-    parsed = parsed.model_copy(
-        update={
-            "company": company if company is not None else parsed.company,
-            "role_title": role_title if role_title is not None else parsed.role_title,
-        }
+    parsed = FrozenParsedJob.model_validate(
+        parsed.model_copy(
+            update={
+                "company": company if company is not None else parsed.company,
+                "role_title": role_title if role_title is not None else parsed.role_title,
+            }
+        ).model_dump()
     )
-    fit = score_job(parsed, rules)
-    risk = detect_red_flags(parsed, fit, rules)
-    variant = select_variant(parsed, fit, variants)
+    fit = FrozenFitResult.model_validate(score_job(parsed, rules).model_dump())
+    risk = FrozenRedFlagResult.model_validate(detect_red_flags(parsed, fit, rules).model_dump())
+    variant = FrozenVariantChoice.model_validate(select_variant(parsed, fit, variants).model_dump())
     lead = _build_lead(raw, parsed, fit, risk, variant)
     return AnalyzedPosting(
         parsed_job=parsed,
@@ -49,9 +58,9 @@ def _build_lead(
     fit: FitResult,
     risk: RedFlagResult,
     variant: VariantChoice,
-) -> JobLead:
+) -> JobLeadDraft:
     matched = sorted({term for component in fit.components for term in component.matched_terms})
-    return JobLead(
+    return JobLeadDraft(
         source=raw.source,
         source_url=raw.source_url,
         role_title=parsed.role_title,
@@ -66,6 +75,7 @@ def _build_lead(
         annual_salary_max=parsed.compensation.annual_max,
         description_raw=parsed.description_raw,
         description_clean=parsed.description_clean,
+        date_found=raw.fetched_at.date(),
         fit_score=fit.total,
         fit_grade=fit.grade.value,
         resume_variant=variant.variant_id,
