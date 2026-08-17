@@ -1,6 +1,7 @@
 """Transaction-boundary tests for the recruiter posting unit of work."""
 
 import pytest
+from sqlalchemy import event
 from sqlmodel import Session, SQLModel, create_engine, select
 
 from app.tracker.models import AuditEvent, JobLead
@@ -23,6 +24,10 @@ from app.tracker.uow import make_uow_factory
 @pytest.fixture
 def engine():
     engine = create_engine("sqlite://")
+    def enable_foreign_keys(connection, _) -> None:
+        connection.execute("PRAGMA foreign_keys=ON")
+
+    event.listen(engine, "connect", enable_foreign_keys)
     SQLModel.metadata.create_all(engine)
     return engine
 
@@ -99,9 +104,20 @@ def test_uow_rolls_back_complete_posting_graph(engine, uow_factory) -> None:
         add_complete_graph(uow)
         raise RuntimeError("failure injection")
     with Session(engine) as verify:
-        for model in (SourcePosting, PostingSnapshot, ScanObservation, AnalysisFinding,
-                      AnalysisFindingInput, JobLeadSourceLink, JobLead, AuditEvent, OutboxEvent):
+        for model in (SourceDefinition, SourceSubscription, ScanInvocation, ScanRun, SourcePosting,
+                      PostingSnapshot, ScanObservation, AnalysisFinding, AnalysisFindingInput,
+                      JobLeadSourceLink, JobLead, AuditEvent, OutboxEvent):
             assert verify.exec(select(model)).all() == []
+
+
+def test_uow_rolls_back_when_an_exception_follows_commit_request(engine, uow_factory) -> None:
+    with pytest.raises(RuntimeError), uow_factory() as uow:
+        add_complete_graph(uow)
+        uow.commit()
+        raise RuntimeError("failure after commit request")
+    with Session(engine) as verify:
+        assert verify.exec(select(SourceDefinition)).all() == []
+        assert verify.exec(select(OutboxEvent)).all() == []
 
 
 def test_uow_commit_persists_complete_posting_graph(engine, uow_factory) -> None:

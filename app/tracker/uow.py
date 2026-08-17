@@ -20,10 +20,10 @@ from app.tracker.recruiter_repository import (
 class PostingUnitOfWork:
     def __init__(self, session_factory: Callable[[], Session]) -> None:
         self._session_factory = session_factory
-        self._committed = False
+        self._commit_requested = False
 
     def __enter__(self) -> Self:
-        self._committed = False
+        self._commit_requested = False
         self.session = self._session_factory()
         self.sources = SourceRepository(self.session)
         self.scans = ScanRepository(self.session)
@@ -33,16 +33,18 @@ class PostingUnitOfWork:
         return self
 
     def commit(self) -> None:
-        self.session.commit()
-        self._committed = True
+        """Request a commit, performed only after a clean context exit."""
+        self._commit_requested = True
 
     def rollback(self) -> None:
         self.session.rollback()
 
     def __exit__(self, exc_type: type[BaseException] | None, exc: BaseException | None,
                  traceback: TracebackType | None) -> None:
-        if exc_type is not None or not self._committed:
+        if exc_type is not None or not self._commit_requested:
             self.rollback()
+        else:
+            self.session.commit()
         self.session.close()
 
 
