@@ -18,7 +18,7 @@ from app.tracker.recruiter_models import (
     SourcePosting,
     SourceSubscription,
 )
-from app.tracker.uow import make_uow_factory
+from app.tracker.uow import PostingUnitOfWork, make_uow_factory
 
 
 @pytest.fixture
@@ -127,3 +127,27 @@ def test_uow_commit_persists_complete_posting_graph(engine, uow_factory) -> None
     with Session(engine) as verify:
         assert len(verify.exec(select(PostingSnapshot)).all()) == 1
         assert len(verify.exec(select(OutboxEvent)).all()) == 1
+
+
+def test_uow_commit_failure_rolls_back_and_closes_session() -> None:
+    class FailingSession:
+        rolled_back = False
+        closed = False
+
+        def commit(self) -> None:
+            raise RuntimeError("commit failed")
+
+        def rollback(self) -> None:
+            self.rolled_back = True
+
+        def close(self) -> None:
+            self.closed = True
+
+    session = FailingSession()
+    uow = PostingUnitOfWork(lambda: session)  # type: ignore[arg-type]
+
+    with pytest.raises(RuntimeError, match="commit failed"), uow:
+        uow.commit()
+
+    assert session.rolled_back is True
+    assert session.closed is True

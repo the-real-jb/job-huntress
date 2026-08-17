@@ -41,11 +41,17 @@ class PostingUnitOfWork:
 
     def __exit__(self, exc_type: type[BaseException] | None, exc: BaseException | None,
                  traceback: TracebackType | None) -> None:
-        if exc_type is not None or not self._commit_requested:
-            self.rollback()
-        else:
-            self.session.commit()
-        self.session.close()
+        try:
+            if exc_type is not None or not self._commit_requested:
+                self.rollback()
+            else:
+                try:
+                    self.session.commit()
+                except BaseException:
+                    self.rollback()
+                    raise
+        finally:
+            self.session.close()
 
 
 UnitOfWorkFactory: TypeAlias = Callable[[], PostingUnitOfWork]
