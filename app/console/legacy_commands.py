@@ -21,7 +21,7 @@ from app.llm.provider import get_provider
 from app.security.persisted_value_policy import JsonValue
 from app.services.build_packet import generate_packet
 from app.services.import_job import import_and_score
-from app.services.job_query_service import JobNotFound
+from app.services.job_query_service import AmbiguousJobReference, JobNotFound, JobQueryService
 from app.services.job_workflow_service import JobWorkflowService
 from app.services.scan_inbox import ScanSummary, scan_inbox
 from app.services.score_job import rescore
@@ -289,12 +289,13 @@ def register_legacy_commands(app: typer.Typer) -> None:
         context = get_context(ctx)
         if output_format is not None:
             context.output_format = output_format
-        _engine_or_exit(context)
+        engine = _engine_or_exit(context)
         try:
-            result = JobWorkflowService(context.uow_factory).change_status(job_id, target)
-        except (JobNotFound, InvalidTransition) as exc:
+            lead_id = JobQueryService(engine).resolve_ref(job_id)
+            result = JobWorkflowService(context.uow_factory).change_status(lead_id, target)
+        except (AmbiguousJobReference, JobNotFound, InvalidTransition) as exc:
             _error_and_exit(context, str(exc))
-        data = result.model_dump(mode="json")
+        data = {"job_id": result.job_id, "status": result.current.value}
         human = f"Job {result.job_id} is now {result.current.value}"
         _emit(
             context,

@@ -9,6 +9,7 @@ from typer.testing import CliRunner
 from app.cli import app
 from app.domain.enums import ApplicationStatus
 from app.tracker.models import JobLead
+from app.tracker.recruiter_models import JobLeadSourceLink, SourcePosting
 
 
 @pytest.fixture
@@ -68,6 +69,36 @@ def test_jobs_status_and_flat_status_share_workflow(runner, cli_env) -> None:
 
     with Session(ConsoleContext(Settings()).engine) as session:
         assert session.get(JobLead, job_id).status is ApplicationStatus.APPLY_NOW
+
+
+def test_flat_status_resolves_aliases_and_retains_legacy_status(runner, cli_env) -> None:
+    """Direct aliases would fail, while a changed projection would lose legacy status JSON."""
+    _scan_demo(runner)
+    from app.config.settings import Settings
+    from app.console.runtime import ConsoleContext
+
+    with Session(ConsoleContext(Settings()).engine) as session:
+        link = session.exec(
+            select(JobLeadSourceLink).order_by(JobLeadSourceLink.job_lead_id)
+        ).first()
+        assert link is not None
+        posting = session.get(SourcePosting, link.source_posting_id)
+        assert posting is not None
+        source_alias = f"{posting.source_definition_id}:{posting.external_id}"
+
+    source_result = runner.invoke(
+        app,
+        ["status", "--job-id", source_alias, "--set", "reviewed", "--format", "json"],
+    )
+    external_result = runner.invoke(
+        app,
+        ["status", "--job-id", posting.external_id, "--set", "apply_now", "--format", "json"],
+    )
+
+    assert source_result.exit_code == 0, source_result.stderr
+    assert external_result.exit_code == 0, external_result.stderr
+    assert json.loads(source_result.stdout)["data"]["status"] == "reviewed"
+    assert json.loads(external_result.stdout)["data"]["status"] == "apply_now"
 
 
 def test_scan_run_rejects_conflicting_selectors(runner, cli_env) -> None:
