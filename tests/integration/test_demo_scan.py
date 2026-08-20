@@ -15,6 +15,7 @@ from app.sources.registry import ConnectorRegistry, SafeScanPage
 from app.tracker.models import AuditEvent, JobLead
 from app.tracker.recruiter_models import (
     AnalysisFinding,
+    AnalysisFindingInput,
     JobLeadSourceLink,
     OutboxEvent,
     PostingSnapshot,
@@ -126,6 +127,41 @@ def test_connector_failure_finishes_run_without_posting_rows(engine) -> None:
         assert session.exec(select(SourcePosting)).all() == []
 
 
+def test_mixed_source_invocation_persists_partial_status(engine) -> None:
+    from app.services.demo_source import ensure_demo_source
+    from app.services.scan_sources import ScanService, ScanTrigger
+
+    now = datetime(2026, 8, 16, tzinfo=UTC)
+
+    class FailingConnector:
+        source_id = "failing-mixed"
+        version = "1"
+        config_schema_version = "1"
+        capabilities = SourceCapabilities()
+
+        def scan_safely(self, request, checkpoint, policy):
+            del request, checkpoint, policy
+            raise RuntimeError("connector unavailable")
+
+    factory = make_uow_factory(engine)
+    ensure_demo_source(factory, now=now)
+    _add_subscription(engine, "failing-mixed")
+    registry = ConnectorRegistry()
+    registry.register(DemoConnector(clock=lambda: now))
+    registry.register(FailingConnector())
+
+    result = ScanService(
+        factory, registry, load_rules(), load_variants(), clock=lambda: now,
+    ).run(["demo-default", "failing-mixed-default"], ScanTrigger.MANUAL)
+
+    assert result.status == "partial"
+    assert [run.status for run in result.runs] == ["succeeded", "failed"]
+    assert result.counts["new"] == 3
+    assert result.counts["failed"] == 1
+    with Session(engine) as session:
+        assert session.exec(select(ScanInvocation)).one().status == "partial"
+
+
 def test_secret_item_creates_only_safe_quarantine_observation(engine) -> None:
     from app.services.scan_sources import ScanService, ScanTrigger
 
@@ -138,7 +174,7 @@ def test_secret_item_creates_only_safe_quarantine_observation(engine) -> None:
         def scan_safely(self, request, checkpoint, policy):
             return SafeScanPage(
                 items=(QuarantinedPosting(
-                    "posting contains secret material", external_id="actual-secret"
+                    "secret_material", external_id="actual-secret"
                 ),),
                 response_metadata={},
             )
@@ -183,7 +219,7 @@ def test_quarantine_page_detaches_from_mutated_connector_exception(engine) -> No
         def scan_safely(self, request, checkpoint, policy):
             del request, checkpoint, policy
             error = QuarantinedPosting(
-                "posting contains secret material", external_id="actual-secret"
+                "secret_material", external_id="actual-secret"
             )
             page = SafeScanPage(items=(error,), response_metadata={})
             error.external_id_hash = "forged"
@@ -203,14 +239,14 @@ def test_quarantine_page_detaches_from_mutated_connector_exception(engine) -> No
 
 
 @pytest.mark.parametrize(
-    ("reason", "expected_code"),
+    ("code", "expected_code"),
     [
-        ("posting contains secret material", "secret_material"),
-        ("posting text exceeds 1 MiB", "text_too_large"),
+        ("secret_material", "secret_material"),
+        ("text_too_large", "text_too_large"),
     ],
 )
 def test_quarantined_item_does_not_abort_later_safe_items(
-    engine, reason: str, expected_code: str,
+    engine, code: str, expected_code: str,
 ) -> None:
     """Each connector item has an independent persistence boundary."""
     from app.services.scan_sources import ScanService, ScanTrigger
@@ -236,7 +272,7 @@ def test_quarantined_item_does_not_abort_later_safe_items(
             return SafeScanPage(
                 items=(
                     safe_a,
-                    QuarantinedPosting(reason, external_id="actual-secret"),
+                    QuarantinedPosting(code, external_id="actual-secret"),
                     safe_d,
                 ),
                 response_metadata={},
@@ -262,6 +298,60 @@ def test_quarantined_item_does_not_abort_later_safe_items(
         assert observation.external_id.startswith("quarantine-")
         assert observation.safe_error_code == expected_code
         assert "actual-secret" not in observation.model_dump_json()
+
+
+def test_raw_sanitizer_rejections_quarantine_independently_and_keep_later_items(
+    engine, monkeypatch,
+) -> None:
+    """A JSON-limit or malformed-URL item cannot abort the rest of a raw connector page."""
+    from app.services.demo_source import ensure_demo_source
+    from app.services.scan_sources import ScanService, ScanTrigger
+    from app.sources import demo
+
+    now = datetime(2026, 8, 16, tzinfo=UTC)
+    original_loader = demo._load_demo_item
+
+    def mixed_loader(external_id, title, company, *, fetched_at):
+        discovered = original_loader(external_id, title, company, fetched_at=fetched_at)
+        if external_id == "demo-a":
+            return discovered.model_copy(
+                update={"raw_payload": {"description": "x" * (2 * 1024 * 1024)}}
+            )
+        if external_id == "demo-b":
+            return discovered.model_copy(
+                update={"canonical_url": "https://user:actual-secret@demo.invalid/jobs/demo-b"}
+            )
+        return discovered
+
+    monkeypatch.setattr(demo, "_load_demo_item", mixed_loader)
+    factory = make_uow_factory(engine)
+    ensure_demo_source(factory, now=now)
+    registry = ConnectorRegistry()
+    registry.register(demo.DemoConnector(clock=lambda: now))
+
+    result = ScanService(
+        factory, registry, load_rules(), load_variants(), clock=lambda: now,
+    ).run(["demo-default"], ScanTrigger.MANUAL)
+
+    assert result.status == "succeeded"
+    assert result.counts == {
+        "observed": 3, "new": 1, "changed": 0, "unchanged": 0,
+        "quarantined": 2, "failed": 0,
+    }
+    with Session(engine) as session:
+        assert [row.external_id for row in session.exec(select(SourcePosting)).all()] == ["demo-d"]
+        assert len(session.exec(select(PostingSnapshot)).all()) == 1
+        assert len(session.exec(select(JobLead)).all()) == 1
+        assert len(session.exec(select(AnalysisFinding)).all()) == 4
+        assert len(session.exec(select(OutboxEvent)).all()) == 1
+        quarantines = session.exec(
+            select(ScanObservation).where(ScanObservation.outcome == "quarantined")
+        ).all()
+        assert {row.safe_error_code for row in quarantines} == {"json_too_large", "unsafe_url"}
+        protected_state = "".join(row.model_dump_json() for row in quarantines)
+        protected_state += session.exec(select(ScanRun)).one().model_dump_json()
+        assert "actual-secret" not in protected_state
+        assert "description" not in protected_state
 
 
 def test_run_persists_valid_response_metadata(engine) -> None:
@@ -416,6 +506,81 @@ def test_changed_posting_preserves_human_workflow_state(engine) -> None:
         )).all()) == 4
 
 
+def test_same_body_changed_title_and_company_create_new_immutable_analysis_inputs(engine) -> None:
+    """Metadata consumed by analysis participates in snapshot and finding identity."""
+    from app.services.scan_sources import ScanService, ScanTrigger
+
+    now = datetime(2026, 8, 16, tzinfo=UTC)
+
+    class MetadataChangingConnector:
+        source_id = "metadata-changing"
+        version = "1"
+        config_schema_version = "1"
+        capabilities = SourceCapabilities()
+
+        def __init__(self) -> None:
+            self._calls = 0
+
+        def scan_safely(self, request, checkpoint, policy):
+            del request, checkpoint, policy
+            self._calls += 1
+            title, company = (
+                ("QA Engineer", "Example One")
+                if self._calls == 1
+                else ("Senior QA Engineer", "Example Two")
+            )
+            discovered = _load_demo_item("demo-a", title, company, fetched_at=now)
+            return SafeScanPage(
+                items=(sanitize_posting(discovered, retained_fields=frozenset()),),
+                response_metadata={},
+            )
+
+    _add_subscription(engine, "metadata-changing")
+    registry = ConnectorRegistry()
+    registry.register(MetadataChangingConnector())
+    service = ScanService(
+        make_uow_factory(engine), registry, load_rules(), load_variants(), clock=lambda: now,
+    )
+
+    first = service.run(["metadata-changing-default"], ScanTrigger.MANUAL)
+    second = service.run(["metadata-changing-default"], ScanTrigger.MANUAL)
+
+    assert first.counts["new"] == 1
+    assert second.counts["changed"] == 1
+    with Session(engine) as session:
+        snapshots = session.exec(select(PostingSnapshot).order_by(PostingSnapshot.created_at)).all()
+        assert [(row.title, row.company) for row in snapshots] == [
+            ("QA Engineer", "Example One"),
+            ("Senior QA Engineer", "Example Two"),
+        ]
+        assert snapshots[0].original_content_hash != snapshots[1].original_content_hash
+        posting = session.exec(select(SourcePosting)).one()
+        link = session.exec(
+            select(JobLeadSourceLink).where(JobLeadSourceLink.source_posting_id == posting.id)
+        ).one()
+        lead = session.get(JobLead, link.job_lead_id)
+        assert lead is not None
+        assert (lead.role_title, lead.company) == ("Senior QA Engineer", "Example Two")
+        current_findings = session.exec(
+            select(AnalysisFinding).where(
+                AnalysisFinding.posting_snapshot_id == link.current_snapshot_id
+            )
+        ).all()
+        assert len(current_findings) == 4
+        for finding in current_findings:
+            metadata = finding.input_manifest["consumed_metadata"]
+            assert metadata["title"] == "Senior QA Engineer"
+            assert metadata["company"] == "Example Two"
+            inputs = session.exec(
+                select(AnalysisFindingInput).where(
+                    AnalysisFindingInput.analysis_finding_id == finding.id
+                ).order_by(AnalysisFindingInput.position)
+            ).all()
+            assert [item.subject_type for item in inputs] == [
+                "posting_snapshot", "posting_metadata"
+            ]
+
+
 def test_failure_after_snapshot_flush_rolls_back_only_current_posting(engine, monkeypatch) -> None:
     """A persistence error cannot leave a partial snapshot graph behind."""
     from app.services import scan_sources
@@ -461,10 +626,10 @@ def test_failure_after_snapshot_flush_rolls_back_only_current_posting(engine, mo
         make_uow_factory(engine), registry, load_rules(), load_variants(), clock=lambda: now,
     ).run(["rollback-default"], ScanTrigger.MANUAL)
 
-    assert result.status == "failed"
+    assert result.status == "partial"
     with Session(engine) as session:
-        assert session.exec(select(ScanRun)).one().status == "failed"
-        assert session.exec(select(ScanInvocation)).one().status == "failed"
+        assert session.exec(select(ScanRun)).one().status == "partial"
+        assert session.exec(select(ScanInvocation)).one().status == "partial"
         postings = session.exec(select(SourcePosting)).all()
         persisted_ids = [posting.external_id for posting in postings]
         assert persisted_ids == ["demo-a"]

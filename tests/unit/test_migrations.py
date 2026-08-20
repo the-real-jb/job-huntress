@@ -28,6 +28,26 @@ from app.tracker.models import ApplicationPacketRow, AuditEvent, JobLead, Schema
 LEGACY_MODELS = (JobLead, ApplicationPacketRow, AuditEvent, SchemaVersion)
 
 
+def test_deliberate_database_setup_failures_share_one_safe_base() -> None:
+    base = getattr(migrations, "DatabaseSetupError", None)
+    migration_error = getattr(migrations, "DatabaseMigrationError", None)
+
+    assert base is not None
+    assert migration_error is not None
+    assert all(
+        issubclass(error_type, base)
+        for error_type in (
+            migrations.UnknownLegacySchema,
+            migrations.LegacyAdoptionUnsupported,
+            migrations.DatabasePermissionsError,
+            migrations.DatabaseIntegrityError,
+            migrations.DatabasePragmaError,
+            migrations.DatabaseConnectionError,
+            migration_error,
+        )
+    )
+
+
 def create_exact_legacy_schema(engine: object) -> None:
     """Build exactly the four tables written by the pre-Alembic application."""
     tables = [model.__table__ for model in LEGACY_MODELS]

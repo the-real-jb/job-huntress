@@ -41,7 +41,14 @@ class ReviewItem(BaseModel):
 
     @classmethod
     def from_detail(cls, detail: JobDetail) -> "ReviewItem":
-        if detail.grade is None or detail.score is None or detail.risk is None:
+        if (
+            detail.grade is None
+            or detail.score is None
+            or detail.risk is None
+            or detail.source_external_id is None
+            or detail.first_seen_at is None
+            or detail.provenance_status != "present"
+        ):
             raise UnscoredJob(detail.id)
         recommendation = recommendation_for(RiskLevel(detail.risk), Grade(detail.grade))
         return cls(
@@ -86,7 +93,11 @@ class ReviewQueueService:
         items = [
             ReviewItem.from_detail(item)
             for item in details
-            if item.grade is not None and item.score is not None and item.risk is not None
+            if item.grade is not None
+            and item.score is not None
+            and item.risk is not None
+            and item.first_seen_at is not None
+            and item.provenance_status == "present"
         ]
         ordered = sorted(items, key=lambda item: (
             item.recommendation_rank,

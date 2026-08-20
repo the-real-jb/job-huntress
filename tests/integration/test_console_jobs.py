@@ -52,6 +52,82 @@ def test_jobs_list_and_show_emit_machine_details(runner, cli_env) -> None:
     assert detail["finding_provenance"]
 
 
+def test_unlinked_imap_stub_is_visible_as_unscored_without_provenance(
+    runner, cli_env,
+) -> None:
+    """Nested listings include legacy inbox stubs without inventing score or evidence."""
+    from app.config.settings import Settings
+    from app.console.runtime import ConsoleContext
+
+    context = ConsoleContext(Settings())
+    with Session(context.engine) as session:
+        stub = JobLead(
+            source="linkedin",
+            source_url="https://www.linkedin.com/jobs/view/123",
+            role_title="LLM Evaluation Consultant",
+            company="Acme",
+            description_raw="",
+            description_clean="",
+        )
+        session.add(stub)
+        session.commit()
+        stub_id = stub.id
+
+    listed = runner.invoke(app, ["jobs", "list", "--format", "json"])
+    shown = runner.invoke(app, ["jobs", "show", stub_id, "--format", "json"])
+    human = runner.invoke(app, ["jobs", "list"])
+    review = runner.invoke(app, ["review", "--format", "json"])
+
+    assert listed.exit_code == 0, listed.stderr
+    row = next(item for item in json.loads(listed.stdout)["data"] if item["id"] == stub_id)
+    assert row["scoring_status"] == "unscored"
+    assert row["provenance_status"] == "absent"
+    assert row["source_external_id"] is None
+    assert row["grade"] is None
+    assert row["score"] is None
+    assert shown.exit_code == 0, shown.stderr
+    detail = json.loads(shown.stdout)["data"]
+    assert detail["scoring_status"] == "unscored"
+    assert detail["provenance_status"] == "absent"
+    assert detail["snapshot_id"] is None
+    assert detail["snapshot_hash"] is None
+    assert detail["finding_provenance"] == []
+    assert human.exit_code == 0
+    assert stub_id in human.stdout
+    assert "unscored" in human.stdout
+    assert stub_id not in {item["job_id"] for item in json.loads(review.stdout)["data"]}
+
+
+def test_linked_scoreless_job_renders_unscored_instead_of_fabricated_zero(
+    runner, cli_env,
+) -> None:
+    job_id = _scan_demo(runner)
+    from app.config.settings import Settings
+    from app.console.runtime import ConsoleContext
+
+    with Session(ConsoleContext(Settings()).engine) as session:
+        lead = session.get(JobLead, job_id)
+        assert lead is not None
+        lead.fit_score = None
+        lead.fit_grade = None
+        lead.risk_level = None
+        session.add(lead)
+        session.commit()
+
+    listed = runner.invoke(app, ["jobs", "list"])
+    shown = runner.invoke(app, ["jobs", "show", job_id])
+    machine = runner.invoke(app, ["jobs", "show", job_id, "--format", "json"])
+
+    assert listed.exit_code == 0
+    assert shown.exit_code == 0
+    assert "unscored" in listed.stdout
+    assert "unscored" in shown.stdout
+    assert "0/100" not in shown.stdout
+    detail = json.loads(machine.stdout)["data"]
+    assert detail["scoring_status"] == "unscored"
+    assert detail["provenance_status"] == "present"
+
+
 def test_jobs_status_and_flat_status_share_workflow(runner, cli_env) -> None:
     """A callback that bypasses the workflow would miss its audit and outbox records."""
     job_id = _scan_demo(runner)

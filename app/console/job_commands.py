@@ -58,7 +58,8 @@ def register_job_commands(jobs_app: typer.Typer) -> None:
             "jobs.list",
             [row.model_dump(mode="json") for row in rows],
             "\n".join(
-                f"{row.id}  {row.grade or '-'}  {row.score or 0:>3}  {row.title or '?'} "
+                f"{row.id}  {row.grade or 'unscored'}  "
+                f"{('—' if row.score is None else str(row.score)):>3}  {row.title or '?'} "
                 f"— {row.company or '?'}" for row in rows
             ),
         )
@@ -80,8 +81,11 @@ def register_job_commands(jobs_app: typer.Typer) -> None:
             ctx,
             "jobs.show",
             detail.model_dump(mode="json"),
-            f"{detail.id}  {detail.grade or '-'}  {detail.score or 0}/100  {detail.title or '?'}\n"
-            f"{detail.company or '?'} · {detail.status}\n{detail.source_url}",
+            f"{detail.id}  "
+            f"{('unscored' if detail.score is None else f'{detail.grade}  {detail.score}/100')}  "
+            f"{detail.title or '?'}\n"
+            f"{detail.company or '?'} · {detail.status}\n"
+            f"{detail.source_url or 'Source URL unavailable'}",
         )
 
     @jobs_app.command("status")

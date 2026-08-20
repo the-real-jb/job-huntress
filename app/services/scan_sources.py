@@ -166,11 +166,12 @@ class ScanService:
             counts["quarantined"] += 1
         except Exception:
             counts["failed"] += 1
-            self._finish_run(run.id, "failed", counts, error_summary="safe_scan_failed")
+            status = self._failed_run_status(counts)
+            self._finish_run(run.id, status, counts, error_summary="safe_scan_failed")
             return RunResult(
                 run_id=run.id,
                 source_id=context.source.id,
-                status="failed",
+                status=status,
                 counts=counts,
             )
 
@@ -214,18 +215,9 @@ class ScanService:
                 external_id=f"quarantine-{error.external_id_hash}",
                 outcome="quarantined",
                 observed_at=self._clock(),
-                safe_error_code=self._quarantine_error_code(error),
+                safe_error_code=error.code,
             ))
             uow.commit()
-
-    @staticmethod
-    def _quarantine_error_code(error: QuarantinedPostingValue) -> str:
-        """Map vetted sanitizer reasons to a small, content-free code set."""
-        if error.reason == "posting text exceeds 1 MiB":
-            return "text_too_large"
-        if error.reason == "posting JSON exceeds 2 MiB":
-            return "json_too_large"
-        return "secret_material"
 
     def _persist_response_metadata(self, run_id: str, metadata: dict[str, JsonValue]) -> None:
         with self._uow_factory() as uow:
@@ -263,6 +255,8 @@ class ScanService:
                     source_posting_id=posting.id,
                     redacted_text=item.redacted_text,
                     normalized_text=item.normalized_text,
+                    title=item.title,
+                    company=item.company,
                     sanitized_payload=item.sanitized_payload,
                     original_content_hash=item.original_content_hash,
                     stored_content_hash=item.stored_content_hash,
@@ -320,8 +314,11 @@ class ScanService:
                 repository.save_link(link)
 
         for draft in analysis.findings:
+            consumed_metadata = {"title": snapshot.title, "company": snapshot.company}
+            metadata_hash = canonical_json_hash(consumed_metadata)
             manifest = {
                 "snapshot": {"id": snapshot.id, "hash": snapshot.stored_content_hash},
+                "consumed_metadata": {**consumed_metadata, "hash": metadata_hash},
                 "producer": {"key": draft.producer_key, "version": draft.producer_version},
                 "schema": draft.output_schema_version,
                 "config_hash": draft.config_hash,
@@ -338,13 +335,22 @@ class ScanService:
                 input_manifest=manifest,
                 payload=draft.payload,
             )
-            uow.findings.add_finding(finding, [AnalysisFindingInput(
-                analysis_finding_id=finding.id,
-                position=0,
-                subject_type="posting_snapshot",
-                subject_id=snapshot.id,
-                content_hash=snapshot.stored_content_hash,
-            )])
+            uow.findings.add_finding(finding, [
+                AnalysisFindingInput(
+                    analysis_finding_id=finding.id,
+                    position=0,
+                    subject_type="posting_snapshot",
+                    subject_id=snapshot.id,
+                    content_hash=snapshot.stored_content_hash,
+                ),
+                AnalysisFindingInput(
+                    analysis_finding_id=finding.id,
+                    position=1,
+                    subject_type="posting_metadata",
+                    subject_id=snapshot.id,
+                    content_hash=metadata_hash,
+                ),
+            ])
         uow.events.add_audit(AuditEvent(
             event_type="analysis_completed",
             job_lead_id=lead.id,
@@ -383,7 +389,7 @@ class ScanService:
         for run in runs:
             for key, value in run.counts.items():
                 counts[key] = counts.get(key, 0) + value
-        status = "succeeded" if all(run.status == "succeeded" for run in runs) else "failed"
+        status = self._invocation_status(runs)
         with self._uow_factory() as uow:
             invocation = uow.session.get(ScanInvocation, invocation_id)
             if invocation is not None:
@@ -398,3 +404,16 @@ class ScanService:
             runs=runs,
             counts=counts,
         )
+
+    @staticmethod
+    def _failed_run_status(counts: dict[str, int]) -> str:
+        durable_outcomes = ("new", "changed", "unchanged", "quarantined")
+        return "partial" if any(counts[key] for key in durable_outcomes) else "failed"
+
+    @staticmethod
+    def _invocation_status(runs: tuple[RunResult, ...]) -> str:
+        if runs and all(run.status == "succeeded" for run in runs):
+            return "succeeded"
+        if runs and all(run.status == "failed" for run in runs):
+            return "failed"
+        return "partial"

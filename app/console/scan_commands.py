@@ -4,7 +4,6 @@ from datetime import UTC, datetime
 from typing import cast
 
 import typer
-from alembic.util.exc import CommandError
 from rich.console import Console
 from rich.table import Table
 
@@ -15,7 +14,7 @@ from app.console.schemas import OutputFormat
 from app.security.persisted_value_policy import JsonValue
 from app.services.demo_source import ensure_demo_source
 from app.services.scan_sources import ScanInvocationResult, ScanTrigger
-from app.tracker.migrations import DatabasePermissionsError
+from app.tracker.migrations import DatabaseSetupError
 
 
 def _set_output_format(context: ConsoleContext, output_format: OutputFormat | None) -> None:
@@ -80,8 +79,8 @@ def run_source_scan(
         result = context.scan_service.run(
             _subscription_ids(context, subscription, source, all_sources), trigger
         )
-    except (CommandError, DatabasePermissionsError) as exc:
-        emit_error(str(exc), no_color=context.no_color)
+    except DatabaseSetupError as exc:
+        emit_error(exc.safe_diagnostic, no_color=context.no_color)
         raise typer.Exit(code=1) from None
     if context.output_format is OutputFormat.HUMAN:
         _scan_table(result, no_color=context.no_color)
@@ -92,7 +91,9 @@ def run_source_scan(
             context.output_format,
             no_color=context.no_color,
         )
-    if result.status != "succeeded":
+    if result.status == "partial":
+        raise typer.Exit(code=3)
+    if result.status == "failed":
         raise typer.Exit(code=1)
 
 

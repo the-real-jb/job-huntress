@@ -9,12 +9,14 @@ from app.config.settings import Settings
 from app.console.demo_commands import register_demo_commands
 from app.console.job_commands import register_job_commands
 from app.console.legacy_commands import get_context, register_legacy_commands, run_inbox
+from app.console.output import emit_error
 from app.console.review_commands import register_review_command
 from app.console.runtime import ConsoleContext
 from app.console.scan_commands import register_scan_commands, run_source_scan
 from app.console.schemas import OutputFormat
 from app.security.pii_redaction import configure_logging
 from app.services.scan_sources import ScanTrigger
+from app.tracker.migrations import DatabaseSetupError
 
 app = typer.Typer(name="huntress", no_args_is_help=True, rich_markup_mode="rich")
 scan_app = typer.Typer(no_args_is_help=True, help="Run safe recruiter-source scans.")
@@ -80,3 +82,6 @@ def main(argv: list[str] | None = None) -> int:
         return exc.exit_code
     except click.Abort:
         return 130
+    except DatabaseSetupError as exc:
+        emit_error(exc.safe_diagnostic, no_color=True)
+        return 1

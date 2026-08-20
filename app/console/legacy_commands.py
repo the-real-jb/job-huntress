@@ -7,7 +7,6 @@ from pathlib import Path
 from typing import NoReturn, cast
 
 import typer
-from alembic.util.exc import CommandError
 from sqlalchemy import Engine
 
 from app.console.output import emit, emit_error, emit_human
@@ -26,7 +25,7 @@ from app.services.job_workflow_service import JobWorkflowService
 from app.services.scan_inbox import ScanSummary, scan_inbox
 from app.services.score_job import rescore
 from app.tracker.db import session_scope
-from app.tracker.migrations import DatabasePermissionsError
+from app.tracker.migrations import DatabasePermissionsError, DatabaseSetupError
 from app.tracker.repository import JobRepository
 from app.tracker.status_manager import InvalidTransition
 
@@ -43,13 +42,11 @@ def get_context(ctx: typer.Context) -> ConsoleContext:
 def _engine_or_exit(context: ConsoleContext) -> Engine:
     try:
         return context.engine
-    except DatabasePermissionsError as exc:
-        emit_error(
-            f"Cannot use SQLite data directory or database at {context.settings.data_dir}: {exc}",
-            no_color=context.no_color,
-        )
-    except CommandError as exc:
-        emit_error(f"Database migration failed: {exc}", no_color=context.no_color)
+    except DatabaseSetupError as exc:
+        diagnostic = exc.safe_diagnostic
+        if isinstance(exc, DatabasePermissionsError):
+            diagnostic += f" Data directory: {context.settings.data_dir}"
+        emit_error(diagnostic, no_color=context.no_color)
     raise typer.Exit(code=1)
 
 

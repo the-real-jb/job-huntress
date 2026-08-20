@@ -1,13 +1,12 @@
 import json
 from datetime import UTC, datetime
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, quote, urlsplit
 
 import pytest
 
 from app.security.posting_sanitizer import (
     MAX_POSTING_TEXT_BYTES,
     QuarantinedPosting,
-    UnsafeSourceUrl,
     sanitize_posting,
 )
 from app.sources.contracts import DiscoveredPosting
@@ -67,6 +66,7 @@ def test_sanitizer_quarantines_secret_material_before_persistence(
         )
 
     assert "actual-secret" not in str(caught.value)
+    assert caught.value.code == "secret_material"
     assert caught.value.external_id_hash
 
 
@@ -79,7 +79,8 @@ def test_quarantine_message_never_includes_unvalidated_external_id() -> None:
             retained_fields=frozenset(),
         )
 
-    assert str(caught.value) == "posting contains secret material"
+    assert str(caught.value) == "unsafe_identity"
+    assert caught.value.code == "unsafe_identity"
     assert unsafe_identity not in str(caught.value)
     assert not hasattr(caught.value, "external_id")
 
@@ -90,19 +91,21 @@ def test_posting_text_limit_accepts_exact_boundary_and_quarantines_one_more_byte
     )
 
     assert len(accepted.redacted_text) == MAX_POSTING_TEXT_BYTES
-    with pytest.raises(QuarantinedPosting, match="exceeds 1 MiB"):
+    with pytest.raises(QuarantinedPosting) as caught:
         sanitize_posting(
             posting(raw_text="x" * (MAX_POSTING_TEXT_BYTES + 1)),
             retained_fields=frozenset(),
         )
+    assert caught.value.code == "text_too_large"
 
 
 def test_url_userinfo_is_rejected_without_exposing_credentials() -> None:
     value = "https://user:actual-secret@example.com/job"
 
-    with pytest.raises(UnsafeSourceUrl) as caught:
+    with pytest.raises(QuarantinedPosting) as caught:
         sanitize_posting(posting(canonical_url=value), retained_fields=frozenset())
 
+    assert caught.value.code == "unsafe_url"
     assert "actual-secret" not in str(caught.value)
 
 
@@ -118,15 +121,108 @@ def test_url_userinfo_is_rejected_without_exposing_credentials() -> None:
     ],
 )
 def test_only_absolute_http_source_urls_are_accepted(url: str) -> None:
-    with pytest.raises(UnsafeSourceUrl):
+    with pytest.raises(QuarantinedPosting) as caught:
         sanitize_posting(posting(canonical_url=url), retained_fields=frozenset())
+    assert caught.value.code == "unsafe_url"
 
 
 def test_direct_url_must_also_be_an_absolute_http_url() -> None:
-    with pytest.raises(UnsafeSourceUrl):
+    with pytest.raises(QuarantinedPosting) as caught:
         sanitize_posting(
             posting(direct_url="//jobs.example/apply"), retained_fields=frozenset()
         )
+    assert caught.value.code == "unsafe_url"
+
+
+def test_oversized_canonical_payload_becomes_typed_quarantine() -> None:
+    with pytest.raises(QuarantinedPosting) as caught:
+        sanitize_posting(
+            posting(raw_payload={"description": "x" * (2 * 1024 * 1024)}),
+            retained_fields=frozenset({"description"}),
+        )
+
+    assert caught.value.code == "json_too_large"
+    assert "description" not in str(caught.value)
+
+
+def test_invalid_canonical_payload_becomes_typed_quarantine() -> None:
+    with pytest.raises(QuarantinedPosting) as caught:
+        sanitize_posting(
+            posting(raw_payload={"score": float("nan")}),
+            retained_fields=frozenset({"score"}),
+        )
+
+    assert caught.value.code == "unsafe_payload"
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"raw_text": "\ud800"},
+        {"raw_payload": {"label": "\ud800"}},
+    ],
+)
+def test_invalid_unicode_content_becomes_typed_quarantine(overrides: dict[str, object]) -> None:
+    with pytest.raises(QuarantinedPosting) as caught:
+        sanitize_posting(posting(**overrides), retained_fields=frozenset({"label"}))
+
+    assert caught.value.code == "unsafe_payload"
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"external_id": "recruiter@example.com"},
+        {"external_id": "864-555-1234"},
+        {"external_id": "access_token=actual-secret"},
+        {"canonical_url": "https://jobs.example/jobs/recruiter@example.com"},
+        {"canonical_url": "https://jobs.example/jobs/864-555-1234"},
+        {"canonical_url": "https://jobs.example/token/actual-secret"},
+        {"canonical_url": "https://jobs.example/\ud800"},
+        {"direct_url": "https://jobs.example/apply/password/actual-secret"},
+    ],
+)
+def test_identity_fields_with_pii_or_secrets_are_quarantined_without_raw_values(
+    overrides: dict[str, str],
+) -> None:
+    raw_value = next(iter(overrides.values()))
+
+    with pytest.raises(QuarantinedPosting) as caught:
+        sanitize_posting(posting(**overrides), retained_fields=frozenset())
+
+    assert caught.value.code == "unsafe_identity"
+    assert raw_value not in str(caught.value)
+    assert not hasattr(caught.value, "external_id")
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"external_id": "x" * 513},
+        {"canonical_url": f"https://jobs.example/{'x' * 2049}"},
+        {"canonical_url": f"https://jobs.example/{'%41' * 1000}"},
+        {"direct_url": f"https://jobs.example/{'x' * 2049}"},
+    ],
+)
+def test_identity_fields_are_bounded_before_persistence(overrides: dict[str, str]) -> None:
+    with pytest.raises(QuarantinedPosting) as caught:
+        sanitize_posting(posting(**overrides), retained_fields=frozenset())
+
+    assert caught.value.code == "identity_too_large"
+
+
+def test_deeply_encoded_identity_secret_is_quarantined() -> None:
+    path = "token/actual-secret"
+    for _ in range(3):
+        path = quote(path, safe="")
+
+    with pytest.raises(QuarantinedPosting) as caught:
+        sanitize_posting(
+            posting(canonical_url=f"https://jobs.example/{path}"),
+            retained_fields=frozenset(),
+        )
+
+    assert caught.value.code == "unsafe_identity"
 
 
 def test_url_query_values_are_redacted_without_dropping_safe_values() -> None:
@@ -164,6 +260,18 @@ def test_hashes_are_deterministic_and_distinguish_original_from_stored_content()
     assert first.original_content_hash == second.original_content_hash
     assert first.stored_content_hash == second.stored_content_hash
     assert first.original_content_hash != first.stored_content_hash
+
+
+def test_snapshot_hashes_cover_consumed_title_and_company_metadata() -> None:
+    first = sanitize_posting(
+        posting(title="QA Engineer", company="Example One"), retained_fields=frozenset()
+    )
+    corrected = sanitize_posting(
+        posting(title="Senior QA Engineer", company="Example Two"), retained_fields=frozenset()
+    )
+
+    assert corrected.original_content_hash != first.original_content_hash
+    assert corrected.stored_content_hash != first.stored_content_hash
 
 
 def test_sanitized_payload_is_deeply_immutable_and_remains_json_serializable() -> None:

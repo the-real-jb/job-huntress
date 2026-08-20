@@ -41,11 +41,11 @@ Copy `.env.example` to `.env` to configure your environment. **Every variable is
 | `DATABASE_URL` | `sqlite:///data/job_huntress.db` | Local SQLite database location. |
 | `DATA_DIR` | `data` | Where job posts, exports, packets, and resume variants are stored. |
 | `LOG_LEVEL` | `INFO` | Logging verbosity. |
-| `IMAP_HOST` | unset | Optional. Enables `scan` (job-alert email ingestion). |
+| `IMAP_HOST` | unset | Optional. Enables `scan inbox` / `scan-inbox` (job-alert email ingestion). |
 | `IMAP_PORT` | `993` | IMAP port. |
-| `IMAP_USER` | unset | Mailbox username for `scan`. |
+| `IMAP_USER` | unset | Mailbox username for `scan inbox`. |
 | `IMAP_PASSWORD` | unset | An app-specific password, not your real one — see `.env.example`. Never logged. |
-| `IMAP_FOLDER` | `INBOX` | Folder `scan` reads. |
+| `IMAP_FOLDER` | `INBOX` | Folder `scan inbox` reads. |
 | `IMAP_USE_SSL` | `true` | Whether to connect over `IMAP4_SSL`. |
 
 There is no model-name setting — the provider modules pick their own default model.
@@ -56,7 +56,7 @@ There is no model-name setting — the provider modules pick their own default m
 
 ## 🚀 What the tool does
 
-- **Ingests job leads** via manual file import, pasted text (`--stdin`), URL fetching, or `scan`ning job-alert emails (LinkedIn, Indeed, Dice, Google Alerts) over IMAP.
+- **Ingests job leads** via manual file import, pasted text (`--stdin`), URL fetching, or `scan inbox` job-alert email ingestion (LinkedIn, Indeed, Dice, Google Alerts) over IMAP.
 - **Parses and normalizes** job descriptions with deterministic regex and keyword rules — compensation, location, remote status, contract type, and skills are all extracted in plain Python with no network call and no AI involved. Fit scoring is likewise a deterministic rules engine.
 - **Scores role fit** based on location, compensation, skills (QA, AI/LLM, Fintech/Security).
 - **Recommends resume variants** best suited to the job requirements.
@@ -66,7 +66,13 @@ There is no model-name setting — the provider modules pick their own default m
 
 ## 💻 CLI Usage
 
-The tool provides a Command Line Interface for core operations. There are eight commands: `ingest`, `score`, `packet`, `list`, `status`, `followups`, `export`, and `scan`.
+The tool provides 12 top-level commands. Four are recruiter commands or groups: `scan`, `jobs`,
+`review`, and `demo`. Eight flat compatibility commands remain available: `ingest`, `score`,
+`packet`, `list`, `status`, `followups`, `export`, and `scan-inbox`.
+
+**One-release IMAP migration note:** `scan` is now a command group. Replace the old
+`python -m app scan [options]` form with `python -m app scan inbox [options]`. The flat
+`python -m app scan-inbox [options]` alias remains available for this release.
 
 ### Offline recruiter walkthrough
 
@@ -132,9 +138,10 @@ python -m app export --job-id <id>
 # Requires IMAP_HOST/IMAP_USER/IMAP_PASSWORD -- see Environment Variables above.
 # With none configured, this prints a setup hint and exits non-zero; every
 # other command is unaffected.
-python -m app scan                       # last 7 days, IMAP_FOLDER
-python -m app scan --since 14d --folder "Job Alerts" --limit 50
-python -m app scan --dry-run             # report what would be ingested; writes nothing
+python -m app scan inbox                       # last 7 days, IMAP_FOLDER
+python -m app scan inbox --since 14d --folder "Job Alerts" --limit 50
+python -m app scan inbox --dry-run             # report what would be ingested; writes nothing
+python -m app scan-inbox --dry-run             # one-release flat compatibility alias
 # A posting whose real description can be fetched (ATS-hosted: Greenhouse, Lever, Workday,
 # Ashby) is scored exactly like a pasted job. A posting the fetch can't reach (LinkedIn and
 # Indeed block automated fetches by design) is stored as a scoreless stub -- no fit score is

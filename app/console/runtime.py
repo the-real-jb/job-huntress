@@ -3,6 +3,7 @@
 from dataclasses import dataclass
 from functools import cached_property
 
+from alembic.util.exc import CommandError
 from sqlalchemy import Engine
 
 from app.config.settings import Settings
@@ -13,6 +14,7 @@ from app.services.scan_sources import ScanService
 from app.sources.demo import DemoConnector
 from app.sources.registry import ConnectorRegistry
 from app.tracker.db import create_engine_for, init_db
+from app.tracker.migrations import DatabaseMigrationError
 from app.tracker.uow import UnitOfWorkFactory, make_uow_factory
 
 
@@ -27,7 +29,14 @@ class ConsoleContext:
     @cached_property
     def engine(self) -> Engine:
         engine = create_engine_for(self.settings)
-        init_db(engine)
+        try:
+            init_db(engine)
+        except CommandError:
+            engine.dispose()
+            raise DatabaseMigrationError("Alembic command failed") from None
+        except Exception:
+            engine.dispose()
+            raise
         return engine
 
     @cached_property

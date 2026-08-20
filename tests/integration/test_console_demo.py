@@ -1,6 +1,7 @@
 """Console tests for the non-networked demo scan and guarded reset commands."""
 
 import json
+from datetime import UTC, datetime
 
 import pytest
 from sqlmodel import Session, select
@@ -8,7 +9,12 @@ from typer.testing import CliRunner
 
 from app.cli import app
 from app.tracker.models import JobLead
-from app.tracker.recruiter_models import SourcePosting
+from app.tracker.recruiter_models import (
+    ScanInvocation,
+    SourceDefinition,
+    SourcePosting,
+    SourceSubscription,
+)
 
 
 @pytest.fixture
@@ -36,6 +42,69 @@ def test_scan_run_json_is_one_parseable_document(runner, cli_env) -> None:
     envelope = json.loads(result.stdout)
     assert envelope["command"] == "scan.run"
     assert envelope["data"]["counts"]["new"] == 3
+
+
+def test_mixed_source_scan_emits_partial_json_and_exits_three(
+    runner, cli_env, monkeypatch,
+) -> None:
+    """A successful source plus a failed source is neither full success nor total failure."""
+    from app.config.settings import Settings
+    from app.console import runtime
+    from app.console.runtime import ConsoleContext
+    from app.services.demo_source import ensure_demo_source
+    from app.sources.contracts import SourceCapabilities
+    from app.sources.registry import ConnectorRegistry
+
+    now = datetime(2026, 8, 20, tzinfo=UTC)
+
+    class FailingConnector:
+        source_id = "cli-failing"
+        version = "1"
+        config_schema_version = "1"
+        capabilities = SourceCapabilities()
+
+        def scan_safely(self, request, checkpoint, policy):
+            del request, checkpoint, policy
+            raise RuntimeError("connector unavailable")
+
+    class MixedRegistry(ConnectorRegistry):
+        def __init__(self) -> None:
+            super().__init__()
+            self.register(FailingConnector())
+
+    context = ConsoleContext(Settings())
+    ensure_demo_source(context.uow_factory, now=now)
+    with context.uow_factory() as uow:
+        uow.sources.add_definition(SourceDefinition(
+            id="cli-failing",
+            adapter_kind="cli-failing",
+            adapter_version="1",
+            config_schema_version="1",
+            display_name="CLI failing",
+            credibility_tier="official_board",
+            access_method="demo",
+            enabled=True,
+            policy_reviewed_at=now,
+        ))
+        uow.sources.add_subscription(SourceSubscription(
+            id="cli-failing-default",
+            source_definition_id="cli-failing",
+            name="CLI failing",
+            enabled=True,
+        ))
+        uow.commit()
+    monkeypatch.setattr(runtime, "ConnectorRegistry", MixedRegistry)
+
+    result = runner.invoke(app, ["scan", "run", "--all", "--format", "json"])
+
+    assert result.exit_code == 3
+    assert result.stderr == ""
+    envelope = json.loads(result.stdout)
+    assert envelope["command"] == "scan.run"
+    assert envelope["data"]["status"] == "partial"
+    assert {row["status"] for row in envelope["data"]["runs"]} == {"succeeded", "failed"}
+    with Session(context.engine) as session:
+        assert session.exec(select(ScanInvocation)).one().status == "partial"
 
 
 def test_demo_reset_never_deletes_manual_leads(runner, cli_env) -> None:

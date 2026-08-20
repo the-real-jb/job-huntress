@@ -11,7 +11,7 @@ from contextlib import suppress
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, TypeAlias, cast
+from typing import Any, ClassVar, TypeAlias, cast
 
 from alembic import command
 from alembic.config import Config
@@ -37,28 +37,64 @@ class PreparedSQLitePath:
     database_identity: FileIdentity
 
 
-class UnknownLegacySchema(RuntimeError):
+class DatabaseSetupError(RuntimeError):
+    """Base for deliberate setup failures with a value-free CLI diagnostic."""
+
+    code: ClassVar[str] = "database_setup"
+    safe_message: ClassVar[str] = "Database setup failed."
+
+    @property
+    def safe_diagnostic(self) -> str:
+        return f"Database setup failed [{self.code}]: {self.safe_message}"
+
+
+class UnknownLegacySchema(DatabaseSetupError):
     """An unversioned database does not exactly match the legacy baseline."""
 
+    code = "database_schema_unknown"
+    safe_message = "Database schema is not recognized; no changes were made."
 
-class LegacyAdoptionUnsupported(RuntimeError):
+
+class LegacyAdoptionUnsupported(DatabaseSetupError):
     """The requested database dialect is outside the SQLite migration boundary."""
 
+    code = "database_backend_unsupported"
+    safe_message = "This database backend is not supported."
 
-class DatabasePermissionsError(RuntimeError):
+
+class DatabasePermissionsError(DatabaseSetupError):
     """A SQLite path is unsafe or accessible to users other than its owner."""
 
+    code = "database_permissions"
+    safe_message = "SQLite data path failed safety checks."
 
-class DatabaseIntegrityError(RuntimeError):
+
+class DatabaseIntegrityError(DatabaseSetupError):
     """SQLite reports an integrity problem before a legacy adoption."""
 
+    code = "database_integrity"
+    safe_message = "SQLite integrity checks failed; no migration was applied."
 
-class DatabasePragmaError(RuntimeError):
+
+class DatabasePragmaError(DatabaseSetupError):
     """SQLite could not enforce a required connection-safety setting."""
 
+    code = "database_safety_configuration"
+    safe_message = "SQLite safety settings could not be applied."
 
-class DatabaseConnectionError(RuntimeError):
+
+class DatabaseConnectionError(DatabaseSetupError):
     """A database connection failed without exposing its URL or credentials."""
+
+    code = "database_connection"
+    safe_message = "Database connection could not be established."
+
+
+class DatabaseMigrationError(DatabaseSetupError):
+    """Alembic could not complete a requested database migration."""
+
+    code = "database_migration"
+    safe_message = "Database migration failed."
 
 
 def _parsed_url(url: str) -> URL:

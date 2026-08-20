@@ -6,7 +6,11 @@ from dataclasses import dataclass
 from typing import Protocol, runtime_checkable
 
 from app.security.persisted_value_policy import JsonValue, validate_persisted_json
-from app.security.posting_sanitizer import QuarantinedPosting, SanitizedPosting
+from app.security.posting_sanitizer import (
+    QuarantineCode,
+    QuarantinedPosting,
+    SanitizedPosting,
+)
 from app.security.source_policy import SourcePolicy
 from app.sources.contracts import ScanRequest, SourceCheckpoint, SourceConnector, freeze_json_object
 
@@ -27,12 +31,12 @@ class UnsafeConnectorError(TypeError):
 class QuarantinedPostingValue:
     """Immutable, content-free representation of a rejected connector item."""
 
-    reason: str
+    code: QuarantineCode
     external_id_hash: str
 
     @classmethod
     def from_exception(cls, error: QuarantinedPosting) -> QuarantinedPostingValue:
-        return cls(reason=error.reason, external_id_hash=error.external_id_hash)
+        return cls(code=error.code, external_id_hash=error.external_id_hash)
 
 
 @dataclass(frozen=True)

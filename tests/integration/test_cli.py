@@ -3,6 +3,13 @@ from pathlib import Path
 import pytest
 
 from app.cli import main
+from app.tracker.migrations import (
+    DatabaseConnectionError,
+    DatabaseIntegrityError,
+    DatabasePragmaError,
+    LegacyAdoptionUnsupported,
+    UnknownLegacySchema,
+)
 
 POSTING = """AI Quality Engineer
 Right Skale - Charlotte, NC
@@ -150,6 +157,42 @@ def test_alembic_command_error_prints_actionable_message_not_a_traceback(
     assert code == 1
     assert "Traceback" not in err
     assert "Database migration failed" in err
+
+
+@pytest.mark.parametrize(
+    ("error_type", "safe_code"),
+    [
+        (UnknownLegacySchema, "database_schema_unknown"),
+        (LegacyAdoptionUnsupported, "database_backend_unsupported"),
+        (DatabaseIntegrityError, "database_integrity"),
+        (DatabasePragmaError, "database_safety_configuration"),
+        (DatabaseConnectionError, "database_connection"),
+    ],
+)
+def test_main_returns_safe_stable_database_setup_diagnostics(
+    tmp_path, monkeypatch, capsys, error_type, safe_code,
+):
+    """Every deliberate setup failure is handled without echoing its raw message."""
+    from app.console import runtime
+
+    secret_url = "postgresql://candidate:actual-secret@private.example/jobs"
+    monkeypatch.setenv("DATABASE_URL", f"sqlite:///{tmp_path}/cli.db")
+    monkeypatch.setenv("DATA_DIR", str(tmp_path))
+
+    def fail_engine(_settings):
+        raise error_type(secret_url)
+
+    monkeypatch.setattr(runtime, "create_engine_for", fail_engine)
+
+    code = main(["followups", "--due"])
+
+    captured = capsys.readouterr()
+    assert code == 1
+    assert captured.out == ""
+    assert f"[{safe_code}]" in captured.err
+    assert "actual-secret" not in captured.err
+    assert "private.example" not in captured.err
+    assert "Traceback" not in captured.err
 
 
 def test_followups_due_runs_with_no_applied_jobs(tmp_path, monkeypatch):

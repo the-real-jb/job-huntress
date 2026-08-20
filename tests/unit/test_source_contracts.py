@@ -129,7 +129,7 @@ def test_safe_scan_page_cannot_be_mutated_after_validation() -> None:
 
 
 def test_safe_scan_page_converts_mutable_quarantine_to_frozen_value() -> None:
-    error = QuarantinedPosting("posting contains secret material", external_id="actual-secret")
+    error = QuarantinedPosting("secret_material", external_id="actual-secret")
     page = SafeScanPage(items=(error,), response_metadata={})
     item = page.items[0]
 

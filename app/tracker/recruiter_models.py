@@ -160,6 +160,8 @@ class PostingSnapshot(SQLModel, table=True):
     source_posting_id: str = Field(foreign_key="source_posting.id", index=True)
     redacted_text: str
     normalized_text: str
+    title: str | None = None
+    company: str | None = None
     sanitized_payload: dict[str, Any] = Field(default_factory=dict, sa_column=Column(JSON))
     original_content_hash: str
     stored_content_hash: str

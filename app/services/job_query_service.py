@@ -4,10 +4,10 @@ from __future__ import annotations
 
 import builtins
 from datetime import date, datetime
-from typing import cast
+from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import ColumnElement, Engine
+from sqlalchemy import Engine
 from sqlmodel import Session, col, select
 
 from app.domain.enums import ApplicationStatus, Grade
@@ -43,21 +43,23 @@ class JobSummary(BaseModel):
 
     id: str
     source_id: str
-    source_external_id: str
+    source_external_id: str | None
     title: str | None
     company: str | None
     grade: str | None
     score: int | None
     risk: str | None
+    scoring_status: Literal["scored", "unscored"] = "scored"
+    provenance_status: Literal["present", "absent"] = "present"
     status: str
     posted_at: date | None
-    first_seen_at: datetime
+    first_seen_at: datetime | None
 
 
 class JobDetail(JobSummary):
-    snapshot_id: str
-    snapshot_hash: str
-    source_url: str
+    snapshot_id: str | None
+    snapshot_hash: str | None
+    source_url: str | None
     redacted_excerpt: str
     score_breakdown: list[dict[str, JsonValue]]
     matched_skills: list[str]
@@ -88,15 +90,7 @@ class JobQueryService:
         limit: int | None,
     ) -> builtins.list[JobSummary]:
         with Session(self._engine) as session:
-            lead_link = cast(ColumnElement[bool], JobLead.id == JobLeadSourceLink.job_lead_id)
-            posting_link = cast(
-                ColumnElement[bool], JobLeadSourceLink.source_posting_id == SourcePosting.id
-            )
-            statement = (
-                select(JobLead, SourcePosting)
-                .join(JobLeadSourceLink, lead_link)
-                .join(SourcePosting, posting_link)
-            )
+            statement = select(JobLead)
             if status is not None:
                 statement = statement.where(JobLead.status == status)
             if grade is not None:
@@ -104,21 +98,53 @@ class JobQueryService:
             statement = statement.order_by(col(JobLead.fit_score).desc(), JobLead.id)
             if limit is not None:
                 statement = statement.limit(limit)
+            leads = list(session.exec(statement).all())
+            links = {
+                row.job_lead_id: row
+                for row in session.exec(select(JobLeadSourceLink).where(
+                    col(JobLeadSourceLink.job_lead_id).in_([lead.id for lead in leads])
+                )).all()
+            } if leads else {}
+            posting_ids = [row.source_posting_id for row in links.values()]
+            postings = {
+                row.id: row
+                for row in session.exec(select(SourcePosting).where(
+                    col(SourcePosting.id).in_(posting_ids)
+                )).all()
+            } if posting_ids else {}
             return [
                 JobSummary(
                     id=lead.id,
-                    source_id=posting.source_definition_id,
-                    source_external_id=posting.external_id,
+                    source_id=(
+                        postings[links[lead.id].source_posting_id].source_definition_id
+                        if lead.id in links and links[lead.id].source_posting_id in postings
+                        else lead.source
+                    ),
+                    source_external_id=(
+                        postings[links[lead.id].source_posting_id].external_id
+                        if lead.id in links and links[lead.id].source_posting_id in postings
+                        else None
+                    ),
                     title=lead.role_title,
                     company=lead.company,
                     grade=lead.fit_grade,
                     score=lead.fit_score,
                     risk=lead.risk_level,
+                    scoring_status=self._scoring_status(lead),
+                    provenance_status=(
+                        "present"
+                        if lead.id in links and links[lead.id].source_posting_id in postings
+                        else "absent"
+                    ),
                     status=lead.status.value,
                     posted_at=lead.date_posted,
-                    first_seen_at=posting.first_seen_at,
+                    first_seen_at=(
+                        postings[links[lead.id].source_posting_id].first_seen_at
+                        if lead.id in links and links[lead.id].source_posting_id in postings
+                        else None
+                    ),
                 )
-                for lead, posting in session.exec(statement).all()
+                for lead in leads
             ]
 
     def resolve_ref(self, job_ref: str) -> str:
@@ -169,8 +195,10 @@ class JobQueryService:
         with Session(self._engine) as session:
             lead = session.get(JobLead, lead_id)
             link = session.get(JobLeadSourceLink, lead_id)
-            if lead is None or link is None:
+            if lead is None:
                 raise JobNotFound(lead_id)
+            if link is None:
+                return self._legacy_detail(lead)
             posting = session.get(SourcePosting, link.source_posting_id)
             snapshot = session.get(PostingSnapshot, link.current_snapshot_id)
             if posting is None or snapshot is None:
@@ -199,6 +227,8 @@ class JobQueryService:
                 grade=lead.fit_grade,
                 score=lead.fit_score,
                 risk=lead.risk_level,
+                scoring_status=self._scoring_status(lead),
+                provenance_status="present",
                 status=lead.status.value,
                 posted_at=lead.date_posted,
                 first_seen_at=posting.first_seen_at,
@@ -213,3 +243,37 @@ class JobQueryService:
                 resume_variant=lead.resume_variant,
                 finding_provenance=provenance,
             )
+
+    @staticmethod
+    def _scoring_status(lead: JobLead) -> Literal["scored", "unscored"]:
+        if lead.fit_grade is None or lead.fit_score is None or lead.risk_level is None:
+            return "unscored"
+        return "scored"
+
+    @classmethod
+    def _legacy_detail(cls, lead: JobLead) -> JobDetail:
+        return JobDetail(
+            id=lead.id,
+            source_id=lead.source,
+            source_external_id=None,
+            title=lead.role_title,
+            company=lead.company,
+            grade=lead.fit_grade,
+            score=lead.fit_score,
+            risk=lead.risk_level,
+            scoring_status=cls._scoring_status(lead),
+            provenance_status="absent",
+            status=lead.status.value,
+            posted_at=lead.date_posted,
+            first_seen_at=None,
+            snapshot_id=None,
+            snapshot_hash=None,
+            source_url=lead.source_url,
+            redacted_excerpt=lead.description_clean[:500],
+            score_breakdown=lead.score_breakdown,
+            matched_skills=lead.matched_keywords,
+            missing_skills=lead.missing_keywords,
+            red_flags=lead.red_flags,
+            resume_variant=lead.resume_variant,
+            finding_provenance=[],
+        )
