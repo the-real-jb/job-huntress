@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from typing import Protocol, runtime_checkable
 
-from app.security.posting_sanitizer import SanitizedPosting
+from app.security.persisted_value_policy import JsonValue, validate_persisted_json
+from app.security.posting_sanitizer import QuarantinedPosting, SanitizedPosting
 from app.security.source_policy import SourcePolicy
-from app.sources.contracts import ScanRequest, SourceCheckpoint, SourceConnector
+from app.sources.contracts import ScanRequest, SourceCheckpoint, SourceConnector, freeze_json_object
 
 
 class DuplicateConnectorError(ValueError):
@@ -21,6 +23,21 @@ class UnsafeConnectorError(TypeError):
     """Raised when a registered connector has no sanitizing orchestration path."""
 
 
+@dataclass(frozen=True)
+class SafeScanPage:
+    """Immutable, sanitized scan output available to persistence services."""
+
+    items: tuple[SanitizedPosting | QuarantinedPosting, ...]
+    response_metadata: dict[str, JsonValue]
+
+    def __post_init__(self) -> None:
+        validated = validate_persisted_json(self.response_metadata, context="metadata")
+        if not isinstance(validated, dict):
+            raise TypeError("response metadata must be a JSON object")
+        object.__setattr__(self, "items", tuple(self.items))
+        object.__setattr__(self, "response_metadata", freeze_json_object(validated))
+
+
 @runtime_checkable
 class SafeSourceConnector(Protocol):
     source_id: str
@@ -30,7 +47,7 @@ class SafeSourceConnector(Protocol):
         request: ScanRequest,
         checkpoint: SourceCheckpoint | None,
         policy: SourcePolicy,
-    ) -> tuple[SanitizedPosting, ...]: ...
+    ) -> SafeScanPage: ...
 
 
 class RegisteredConnector:
@@ -45,7 +62,7 @@ class RegisteredConnector:
         request: ScanRequest,
         checkpoint: SourceCheckpoint | None,
         policy: SourcePolicy,
-    ) -> tuple[SanitizedPosting, ...]:
+    ) -> SafeScanPage:
         return self._registry.scan_safely(self.source_id, request, checkpoint, policy)
 
 
@@ -75,7 +92,7 @@ class ConnectorRegistry:
         request: ScanRequest,
         checkpoint: SourceCheckpoint | None,
         policy: SourcePolicy,
-    ) -> tuple[SanitizedPosting, ...]:
+    ) -> SafeScanPage:
         """Run the registry-facing path that must sanitize before caller use."""
         connector = self._get_raw(source_id)
         if connector.source_id != source_id or not isinstance(connector, SafeSourceConnector):

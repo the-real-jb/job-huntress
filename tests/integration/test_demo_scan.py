@@ -10,7 +10,7 @@ from app.scoring.scoring_rules import load_rules
 from app.security.posting_sanitizer import QuarantinedPosting, sanitize_posting
 from app.sources.contracts import SourceCapabilities
 from app.sources.demo import DemoConnector, _load_demo_item
-from app.sources.registry import ConnectorRegistry
+from app.sources.registry import ConnectorRegistry, SafeScanPage
 from app.tracker.models import AuditEvent, JobLead
 from app.tracker.recruiter_models import (
     AnalysisFinding,
@@ -135,8 +135,11 @@ def test_secret_item_creates_only_safe_quarantine_observation(engine) -> None:
         capabilities = SourceCapabilities()
 
         def scan_safely(self, request, checkpoint, policy):
-            raise QuarantinedPosting(
-                "posting contains secret material", external_id="actual-secret"
+            return SafeScanPage(
+                items=(QuarantinedPosting(
+                    "posting contains secret material", external_id="actual-secret"
+                ),),
+                response_metadata={},
             )
 
     _add_subscription(engine, "unsafe")
@@ -197,10 +200,13 @@ def test_quarantined_item_does_not_abort_later_safe_items(
                 _load_demo_item("demo-d", "Software Engineer", "Bay Area Tech", fetched_at=now),
                 retained_fields=frozenset(),
             ).model_copy(update={"external_id": "mixed-d"})
-            return (
-                safe_a,
-                QuarantinedPosting(reason, external_id="actual-secret"),
-                safe_d,
+            return SafeScanPage(
+                items=(
+                    safe_a,
+                    QuarantinedPosting(reason, external_id="actual-secret"),
+                    safe_d,
+                ),
+                response_metadata={},
             )
 
     _add_subscription(engine, "mixed")
@@ -229,12 +235,6 @@ def test_run_persists_valid_response_metadata(engine) -> None:
     """Connector metadata is validated before the running row receives it."""
     from app.services.scan_sources import ScanService, ScanTrigger
 
-    class MetadataItems(tuple):
-        def __new__(cls, values, response_metadata):
-            instance = super().__new__(cls, values)
-            instance.response_metadata = response_metadata
-            return instance
-
     class MetadataConnector:
         source_id = "metadata"
         version = "1"
@@ -243,7 +243,9 @@ def test_run_persists_valid_response_metadata(engine) -> None:
 
         def scan_safely(self, request, checkpoint, policy):
             del request, checkpoint, policy
-            return MetadataItems((), {"page": 1, "request_id": "safe-demo-request"})
+            return SafeScanPage(
+                items=(), response_metadata={"page": 1, "request_id": "safe-demo-request"}
+            )
 
     _add_subscription(engine, "metadata")
     registry = ConnectorRegistry()
@@ -265,12 +267,6 @@ def test_unsafe_response_metadata_fails_without_retaining_secret(engine) -> None
     """Unsafe metadata becomes only the stable scan failure outcome."""
     from app.services.scan_sources import ScanService, ScanTrigger
 
-    class MetadataItems(tuple):
-        def __new__(cls, values, response_metadata):
-            instance = super().__new__(cls, values)
-            instance.response_metadata = response_metadata
-            return instance
-
     class UnsafeMetadataConnector:
         source_id = "unsafe-metadata"
         version = "1"
@@ -279,7 +275,9 @@ def test_unsafe_response_metadata_fails_without_retaining_secret(engine) -> None
 
         def scan_safely(self, request, checkpoint, policy):
             del request, checkpoint, policy
-            return MetadataItems((), {"nested": {"accessToken": "actual-secret"}})
+            return SafeScanPage(
+                items=(), response_metadata={"nested": {"accessToken": "actual-secret"}}
+            )
 
     _add_subscription(engine, "unsafe-metadata")
     registry = ConnectorRegistry()
@@ -326,7 +324,7 @@ def test_changed_posting_preserves_human_workflow_state(engine) -> None:
                         update={"raw_text": discovered.raw_text + "\nUpdated requirement: pytest."}
                     )
                 items.append(sanitize_posting(discovered, retained_fields=frozenset()))
-            return tuple(items)
+            return SafeScanPage(items=tuple(items), response_metadata={})
 
     _add_subscription(engine, "changing")
     registry = ConnectorRegistry()
@@ -400,16 +398,19 @@ def test_failure_after_snapshot_flush_rolls_back_only_current_posting(engine, mo
 
         def scan_safely(self, request, checkpoint, policy):
             del request, checkpoint, policy
-            return tuple(
-                sanitize_posting(
-                    _load_demo_item(external_id, title, company, fetched_at=now),
-                    retained_fields=frozenset(),
-                )
-                for external_id, title, company in (
-                    ("demo-a", "AI QA Engineer", "Right Skale"),
-                    ("demo-b", "Senior SDET", "Quality First"),
-                    ("demo-d", "Software Engineer", "Bay Area Tech"),
-                )
+            return SafeScanPage(
+                items=tuple(
+                    sanitize_posting(
+                        _load_demo_item(external_id, title, company, fetched_at=now),
+                        retained_fields=frozenset(),
+                    )
+                    for external_id, title, company in (
+                        ("demo-a", "AI QA Engineer", "Right Skale"),
+                        ("demo-b", "Senior SDET", "Quality First"),
+                        ("demo-d", "Software Engineer", "Bay Area Tech"),
+                    )
+                ),
+                response_metadata={},
             )
 
     original_analyze = scan_sources.analyze_posting

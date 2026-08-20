@@ -8,10 +8,11 @@ import pytest
 from app.documents.resume_variant_selector import load_variants
 from app.domain.job import RawSource
 from app.scoring.scoring_rules import load_rules
-from app.security.posting_sanitizer import QuarantinedPosting
+from app.security.posting_sanitizer import QuarantinedPosting, SanitizedPosting
 from app.security.source_policy import AccessMethod, SourcePolicy, SourcePolicyError
 from app.services.analyze_posting import analyze_posting
 from app.sources.contracts import DiscoveredPosting, ScanRequest, SourceCheckpoint, SourceConfig
+from app.sources.registry import SafeScanPage
 
 FIXED_NOW = datetime(2026, 8, 16, tzinfo=UTC)
 
@@ -74,14 +75,16 @@ def test_safe_scan_validates_policy_and_sanitizes_each_item() -> None:
     from app.sources.demo import DemoConnector
 
     connector = DemoConnector(clock=lambda: FIXED_NOW)
-    safe_items = connector.scan_safely(
+    safe_page = connector.scan_safely(
         ScanRequest(subscription_id="demo-default", config=SourceConfig()),
         None,
         SourcePolicy(access_method=AccessMethod.DEMO, reviewed_at=FIXED_NOW),
     )
 
-    assert [item.external_id for item in safe_items] == ["demo-a", "demo-b", "demo-d"]
-    assert all(item.normalized_text for item in safe_items)
+    assert isinstance(safe_page, SafeScanPage)
+    assert [item.external_id for item in safe_page.items] == ["demo-a", "demo-b", "demo-d"]
+    assert all(item.normalized_text for item in safe_page.items)
+    assert safe_page.response_metadata == {}
 
     with pytest.raises(SourcePolicyError):
         connector.scan_safely(
@@ -91,12 +94,16 @@ def test_safe_scan_validates_policy_and_sanitizes_each_item() -> None:
         )
 
 
-def test_safe_scan_quarantines_unsafe_raw_connector_output(
+def test_safe_scan_returns_quarantines_without_aborting_the_page(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from app.sources import demo
 
+    original_loader = demo._load_demo_item
+
     def unsafe_item(*args: object, **kwargs: object) -> DiscoveredPosting:
+        if args[0] != "demo-b":
+            return original_loader(*args, **kwargs)
         return DiscoveredPosting(
             external_id="unsafe",
             canonical_url="https://demo.invalid/jobs/unsafe",
@@ -107,12 +114,15 @@ def test_safe_scan_quarantines_unsafe_raw_connector_output(
     monkeypatch.setattr(demo, "_load_demo_item", unsafe_item)
     connector = demo.DemoConnector(clock=lambda: FIXED_NOW)
 
-    with pytest.raises(QuarantinedPosting):
-        connector.scan_safely(
-            ScanRequest(subscription_id="demo-default", config=SourceConfig()),
-            None,
-            SourcePolicy(access_method=AccessMethod.DEMO, reviewed_at=FIXED_NOW),
-        )
+    safe_page = connector.scan_safely(
+        ScanRequest(subscription_id="demo-default", config=SourceConfig()),
+        None,
+        SourcePolicy(access_method=AccessMethod.DEMO, reviewed_at=FIXED_NOW),
+    )
+
+    assert isinstance(safe_page.items[0], SanitizedPosting)
+    assert isinstance(safe_page.items[1], QuarantinedPosting)
+    assert isinstance(safe_page.items[2], SanitizedPosting)
 
 
 def test_registry_rejects_unknown_id_and_demo_rejects_checkpoints() -> None:
@@ -128,13 +138,17 @@ def test_registry_rejects_unknown_id_and_demo_rejects_checkpoints() -> None:
         )
 
 
-def test_registry_safe_scan_quarantines_before_callers_can_analyze(
+def test_registry_safe_scan_returns_quarantines_before_callers_can_analyze(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from app.sources import demo
     from app.sources.registry import ConnectorRegistry
 
+    original_loader = demo._load_demo_item
+
     def unsafe_item(*args: object, **kwargs: object) -> DiscoveredPosting:
+        if args[0] != "demo-b":
+            return original_loader(*args, **kwargs)
         return DiscoveredPosting(
             external_id="unsafe",
             canonical_url="https://demo.invalid/jobs/unsafe",
@@ -146,13 +160,16 @@ def test_registry_safe_scan_quarantines_before_callers_can_analyze(
     registry = ConnectorRegistry()
     registry.register(demo.DemoConnector(clock=lambda: FIXED_NOW))
 
-    with pytest.raises(QuarantinedPosting):
-        registry.scan_safely(
-            "demo",
-            ScanRequest(subscription_id="demo-default", config=SourceConfig()),
-            None,
-            SourcePolicy(access_method=AccessMethod.DEMO, reviewed_at=FIXED_NOW),
-        )
+    safe_page = registry.scan_safely(
+        "demo",
+        ScanRequest(subscription_id="demo-default", config=SourceConfig()),
+        None,
+        SourcePolicy(access_method=AccessMethod.DEMO, reviewed_at=FIXED_NOW),
+    )
+
+    assert isinstance(safe_page.items[0], SanitizedPosting)
+    assert isinstance(safe_page.items[1], QuarantinedPosting)
+    assert isinstance(safe_page.items[2], SanitizedPosting)
 
 
 def test_demo_safe_scan_rejects_non_demo_policies() -> None:

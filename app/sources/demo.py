@@ -4,7 +4,7 @@ from collections.abc import Callable
 from datetime import UTC, datetime
 from importlib.resources import files
 
-from app.security.posting_sanitizer import SanitizedPosting, sanitize_posting
+from app.security.posting_sanitizer import QuarantinedPosting, SanitizedPosting, sanitize_posting
 from app.security.source_policy import (
     AccessMethod,
     SourcePolicy,
@@ -19,6 +19,7 @@ from app.sources.contracts import (
     SourceCheckpoint,
     SourceConfig,
 )
+from app.sources.registry import SafeScanPage
 
 DEMO_SOURCE_ID = "demo"
 _ITEMS = (
@@ -65,18 +66,22 @@ class DemoConnector:
         request: ScanRequest,
         checkpoint: SourceCheckpoint | None,
         policy: SourcePolicy,
-    ) -> tuple[SanitizedPosting, ...]:
+    ) -> SafeScanPage:
         """Validate source access and sanitize every raw item before downstream use."""
         now = self._clock()
         if policy.access_method is not AccessMethod.DEMO:
             raise SourcePolicyError("demo connector requires a demo source policy")
         validate_source_policy(policy, now=now)
-        self.validate(request.config)
-        if checkpoint is not None:
-            raise InvalidSourceCheckpoint("demo connector does not support checkpoints")
-        return tuple(
-            sanitize_posting(item, retained_fields=policy.retained_fields)
-            for item in self._raw_items(now)
+        page = self.scan(request, checkpoint)
+        safe_items: list[SanitizedPosting | QuarantinedPosting] = []
+        for item in page.items:
+            try:
+                safe_items.append(sanitize_posting(item, retained_fields=policy.retained_fields))
+            except QuarantinedPosting as exc:
+                safe_items.append(exc)
+        return SafeScanPage(
+            items=tuple(safe_items),
+            response_metadata=page.response_metadata,
         )
 
     @staticmethod

@@ -13,6 +13,7 @@ from app.sources.contracts import (
     SourceConfig,
     SourceConnector,
 )
+from app.sources.registry import SafeScanPage
 
 
 class StructuralConnector:
@@ -112,3 +113,14 @@ def test_scan_response_metadata_cannot_be_mutated_after_validation() -> None:
         page.response_metadata["nested"]["Authorization"] = "actual-secret"
     with pytest.raises(TypeError):
         page.response_metadata["items"].append("unsafe")
+
+
+def test_safe_scan_page_cannot_be_mutated_after_validation() -> None:
+    original = {"nested": {"page": 1}, "items": ["safe"]}
+    page = SafeScanPage(items=(), response_metadata=original)
+
+    original["nested"]["accessToken"] = "actual-secret"
+
+    assert page.response_metadata == {"items": ["safe"], "nested": {"page": 1}}
+    with pytest.raises(TypeError):
+        page.response_metadata["nested"]["Authorization"] = "actual-secret"

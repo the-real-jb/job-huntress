@@ -6,7 +6,7 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from enum import Enum
-from typing import Literal, cast
+from typing import Literal
 
 from pydantic import BaseModel, ConfigDict
 
@@ -15,7 +15,7 @@ from app.domain.events import posting_observed_event
 from app.domain.job import RawSource
 from app.domain.variants import ResumeVariant
 from app.scoring.scoring_rules import ScoringRules
-from app.security.persisted_value_policy import JsonValue, validate_persisted_json
+from app.security.persisted_value_policy import JsonValue
 from app.security.posting_sanitizer import QuarantinedPosting, SanitizedPosting
 from app.security.source_policy import AccessMethod, SourcePolicy
 from app.services.analyze_posting import analyze_posting
@@ -150,12 +150,9 @@ class ScanService:
                 review_expires_at=self._as_utc(context.source.policy_review_expires_at),
                 retained_fields=frozenset(context.source.retained_fields),
             )
-            items = self._registry.get(context.source.id).scan_safely(request, None, policy)
-            self._persist_response_metadata(
-                run.id,
-                self._validated_response_metadata(getattr(items, "response_metadata", {})),
-            )
-            for item in items:
+            page = self._registry.get(context.source.id).scan_safely(request, None, policy)
+            self._persist_response_metadata(run.id, page.response_metadata)
+            for item in page.items:
                 counts["observed"] += 1
                 if isinstance(item, QuarantinedPosting):
                     self._record_quarantine(run.id, item)
@@ -229,14 +226,6 @@ class ScanService:
         if error.reason == "posting JSON exceeds 2 MiB":
             return "json_too_large"
         return "secret_material"
-
-    @staticmethod
-    def _validated_response_metadata(value: object) -> dict[str, JsonValue]:
-        """Canonicalize connector metadata before it reaches a database session."""
-        validated = validate_persisted_json(cast(JsonValue, value), context="metadata")
-        if not isinstance(validated, dict):
-            raise ValueError("response metadata must be a JSON object")
-        return validated
 
     def _persist_response_metadata(self, run_id: str, metadata: dict[str, JsonValue]) -> None:
         with self._uow_factory() as uow:
