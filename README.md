@@ -68,6 +68,27 @@ There is no model-name setting — the provider modules pick their own default m
 
 The tool provides a Command Line Interface for core operations. There are eight commands: `ingest`, `score`, `packet`, `list`, `status`, `followups`, `export`, and `scan`.
 
+### Offline recruiter walkthrough
+
+The recruiter console includes a deterministic, network-free demo that persists three sample
+postings graded A, B, and D. Run the walkthrough from an interactive terminal:
+
+```bash
+huntress demo reset
+huntress scan run --source demo --format json
+huntress review  # run from an interactive terminal to choose actions
+huntress jobs list
+huntress jobs show demo-a
+```
+
+`demo reset` removes demo-owned database records only; it does not remove manual leads or generated
+packet files. The first scan creates the A/B/D examples, and rerunning the scan is idempotent: the
+same three postings are reported as unchanged without duplicating snapshots or findings. `review`
+offers the limited actions `reviewed`, `skip`, `packet`, `next`, and `quit` only when both input and
+output are attached to a real terminal. In scripts or other noninteractive environments, it is
+read-only; use `huntress jobs status <job> <status>` for an explicit automated transition. Packet
+output remains a draft for manual review. No command applies to a job or sends a message.
+
 ```bash
 # Ingest — from a file, from pasted text on stdin, or from a URL.
 # Exactly one of --file / --url / --stdin is required.
