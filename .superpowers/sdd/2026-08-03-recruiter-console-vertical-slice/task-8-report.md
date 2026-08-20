@@ -78,3 +78,46 @@ A manual `scan run` smoke check intentionally used the worktree's default,
 ignored SQLite database and added the three offline demo records. It was left
 in place rather than deleting an ignored local database that could contain
 user data; automated tests use isolated temporary databases.
+
+## Fix Round 1 — Machine-Output Shell Coverage
+
+### Finding Addressed
+
+`The machine-output contract lacks command-level integration coverage. The unit tests exercise emit() directly, while the shell tests cover help, return codes, and IMAP routing but never invoke the Typer application with --format json or --format jsonl (tests/unit/test_console_output.py:7, tests/unit/test_console_output.py:21, tests/integration/test_console_shell.py:48). Consequently, stable envelopes, stdout/stderr isolation on callback failures, and non-prompting behavior are not proven through the actual shell. Add success and failure CliRunner tests for both formats, asserting parseable stdout, diagnostics only on stderr, no ANSI, and no prompt text.`
+
+### Test-First Coverage
+
+Added real `CliRunner` coverage before changing production code. Both
+`--format json` and `--format jsonl` run a successful `ingest` callback and
+assert a parseable versioned envelope with no human text or ANSI. Both formats
+also run the real missing-packet failure path and assert empty stdout plus a
+stderr-only diagnostic. A test-only prompt guard proves neither callback asks
+for interactive input.
+
+The callbacks already satisfied these contracts; no production defect was
+exposed and no production code changed in this round.
+
+### Verification
+
+```text
+.venv/bin/pytest tests/integration/test_console_shell.py tests/integration/test_cli.py \
+  tests/unit/test_console_output.py -v
+26 passed in 1.69s
+
+.venv/bin/ruff check app/cli.py app/console tests/integration/test_console_shell.py \
+  tests/integration/test_cli.py tests/unit/test_console_output.py
+All checks passed!
+
+.venv/bin/mypy --strict app/
+Success: no issues found in 86 source files
+
+git diff --check
+clean
+```
+
+### Self-Review
+
+- Replacing `emit()` with human printing, leaking an error to stdout, emitting
+  ANSI, or introducing a Typer prompt makes the new shell tests fail.
+- The tests invoke the registered Typer application rather than a rendering
+  helper, and use a real temporary SQLite database for the success path.
