@@ -49,6 +49,27 @@ def load_demo_lead(external_id: str) -> JobLead:
         return lead
 
 
+def mark_demo_lead_unscored(external_id: str) -> None:
+    from app.config.settings import Settings
+    from app.console.runtime import ConsoleContext
+
+    with Session(ConsoleContext(Settings()).engine) as session:
+        posting = session.exec(select(SourcePosting).where(
+            SourcePosting.source_definition_id == "demo",
+            SourcePosting.external_id == external_id,
+        )).one()
+        link = session.exec(select(JobLeadSourceLink).where(
+            JobLeadSourceLink.source_posting_id == posting.id
+        )).one()
+        lead = session.get(JobLead, link.job_lead_id)
+        assert lead is not None
+        lead.fit_grade = None
+        lead.fit_score = None
+        lead.risk_level = None
+        session.add(lead)
+        session.commit()
+
+
 @pytest.mark.parametrize("output_format", ["json", "jsonl"])
 def test_review_machine_output_never_prompts(
     runner: CliRunner, cli_env, monkeypatch, output_format: str,
@@ -74,6 +95,35 @@ def test_review_machine_output_never_prompts(
         else [document["data"] for document in documents]
     )
     assert [row["grade"] for row in rows] == ["A", "B", "D"]
+
+
+@pytest.mark.parametrize("output_format", [None, "json", "jsonl"])
+def test_review_excludes_scoreless_stub_without_breaking_any_output_mode(
+    runner: CliRunner, cli_env, monkeypatch, output_format: str | None,
+) -> None:
+    scan_demo(runner)
+    mark_demo_lead_unscored("demo-b")
+    monkeypatch.setattr("app.console.review_commands.is_real_tty", lambda: False)
+    monkeypatch.setattr(
+        "typer.prompt", lambda *args, **kwargs: pytest.fail("scoreless review prompted")
+    )
+    args = ["review"] if output_format is None else ["review", "--format", output_format]
+
+    result = runner.invoke(app, args, input=None)
+
+    assert result.exit_code == 0, result.stderr
+    if output_format is None:
+        assert "demo · demo-a" in result.stdout
+        assert "demo · demo-b" not in result.stdout
+        assert "demo · demo-d" in result.stdout
+        return
+    documents = [json.loads(line) for line in result.stdout.splitlines()]
+    rows = (
+        documents[0]["data"]
+        if output_format == "json"
+        else [document["data"] for document in documents]
+    )
+    assert [row["source_external_id"] for row in rows] == ["demo-a", "demo-d"]
 
 
 def test_review_human_non_tty_never_prompts(runner: CliRunner, cli_env, monkeypatch) -> None:

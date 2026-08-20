@@ -74,6 +74,19 @@ class JobQueryService:
         self._engine = engine
 
     def list(self, query: JobListQuery) -> list[JobSummary]:
+        return self._list_summaries(
+            status=query.status,
+            grade=query.grade,
+            limit=query.limit,
+        )
+
+    def _list_summaries(
+        self,
+        *,
+        status: ApplicationStatus | None,
+        grade: Grade | None,
+        limit: int | None,
+    ) -> builtins.list[JobSummary]:
         with Session(self._engine) as session:
             lead_link = cast(ColumnElement[bool], JobLead.id == JobLeadSourceLink.job_lead_id)
             posting_link = cast(
@@ -84,13 +97,13 @@ class JobQueryService:
                 .join(JobLeadSourceLink, lead_link)
                 .join(SourcePosting, posting_link)
             )
-            if query.status is not None:
-                statement = statement.where(JobLead.status == query.status)
-            if query.grade is not None:
-                statement = statement.where(JobLead.fit_grade == query.grade.value)
-            statement = statement.order_by(
-                col(JobLead.fit_score).desc(), JobLead.id
-            ).limit(query.limit)
+            if status is not None:
+                statement = statement.where(JobLead.status == status)
+            if grade is not None:
+                statement = statement.where(JobLead.fit_grade == grade.value)
+            statement = statement.order_by(col(JobLead.fit_score).desc(), JobLead.id)
+            if limit is not None:
+                statement = statement.limit(limit)
             return [
                 JobSummary(
                     id=lead.id,
@@ -148,8 +161,9 @@ class JobQueryService:
     def show(self, job_ref: str) -> JobDetail:
         return self._load_detail(self.resolve_ref(job_ref))
 
-    def list_details(self, *, limit: int = 100) -> builtins.list[JobDetail]:
-        return [self._load_detail(item.id) for item in self.list(JobListQuery(limit=limit))]
+    def list_details(self, *, limit: int | None = 100) -> builtins.list[JobDetail]:
+        summaries = self._list_summaries(status=None, grade=None, limit=limit)
+        return [self._load_detail(item.id) for item in summaries]
 
     def _load_detail(self, lead_id: str) -> JobDetail:
         with Session(self._engine) as session:

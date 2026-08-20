@@ -7,9 +7,10 @@ from pathlib import Path
 
 from pydantic import BaseModel, ConfigDict
 
-from app.domain.enums import ApplicationStatus
+from app.domain.enums import ApplicationStatus, Grade, Recommendation, RiskLevel
 from app.services.job_query_service import JobDetail, JobQueryService
 from app.services.job_workflow_service import JobWorkflowService, StatusChangeResult
+from app.services.recommendation import recommendation_for
 
 
 class UnscoredJob(ValueError):
@@ -42,16 +43,18 @@ class ReviewItem(BaseModel):
     def from_detail(cls, detail: JobDetail) -> "ReviewItem":
         if detail.grade is None or detail.score is None or detail.risk is None:
             raise UnscoredJob(detail.id)
-        recommendation_rank = 2 if detail.risk == "high" or detail.grade == "D" else (
-            0 if detail.grade == "A" else 1
-        )
+        recommendation = recommendation_for(RiskLevel(detail.risk), Grade(detail.grade))
         return cls(
             job_id=detail.id,
             source_external_id=detail.source_external_id,
             grade=detail.grade,
             score=detail.score,
             risk=detail.risk,
-            recommendation_rank=recommendation_rank,
+            recommendation_rank={
+                Recommendation.APPLY: 0,
+                Recommendation.INVESTIGATE: 1,
+                Recommendation.SKIP: 2,
+            }[recommendation],
             risk_rank={"low": 0, "medium": 1, "high": 2}[detail.risk],
             posted_at=detail.posted_at,
             first_seen_at=detail.first_seen_at,
@@ -79,8 +82,13 @@ class ReviewQueueService:
         self._packet_builder = packet_builder
 
     def queue(self, limit: int = 100) -> list[ReviewItem]:
-        items = [ReviewItem.from_detail(item) for item in self._query.list_details(limit=limit)]
-        return sorted(items, key=lambda item: (
+        details = self._query.list_details(limit=None)
+        items = [
+            ReviewItem.from_detail(item)
+            for item in details
+            if item.grade is not None and item.score is not None and item.risk is not None
+        ]
+        ordered = sorted(items, key=lambda item: (
             item.recommendation_rank,
             item.risk_rank,
             -item.score,
@@ -88,6 +96,7 @@ class ReviewQueueService:
             -item.first_seen_at.timestamp(),
             item.job_id,
         ))
+        return ordered[:limit]
 
     def apply(self, job_id: str, action: ReviewAction) -> ReviewActionResult:
         if action is ReviewAction.REVIEWED:

@@ -12,9 +12,9 @@ from app.services.review_queue import ReviewAction, ReviewQueueService
 def _detail(
     external_id: str,
     *,
-    grade: str,
-    score: int,
-    risk: str,
+    grade: str | None,
+    score: int | None,
+    risk: str | None,
     posted_at: date | None,
     first_seen_at: datetime,
 ) -> JobDetail:
@@ -47,8 +47,8 @@ class QueryStub:
     def __init__(self, details: list[JobDetail]) -> None:
         self.details = details
 
-    def list_details(self, *, limit: int = 100) -> list[JobDetail]:
-        return self.details[:limit]
+    def list_details(self, *, limit: int | None = 100) -> list[JobDetail]:
+        return self.details if limit is None else self.details[:limit]
 
 
 class WorkflowStub:
@@ -122,6 +122,67 @@ def test_review_queue_breaks_score_ties_by_newer_posting_then_first_seen() -> No
         "newer-first-seen",
         "older-first-seen",
     ]
+
+
+def test_review_queue_uses_packet_recommendation_for_adversarial_grade_risk_pairs() -> None:
+    first_seen = datetime(2026, 8, 20, 12, tzinfo=UTC)
+    service, _, _ = _service([
+        _detail(
+            "high-a", grade="A", score=100, risk="high",
+            posted_at=date(2026, 8, 20), first_seen_at=first_seen,
+        ),
+        _detail(
+            "medium-a", grade="A", score=99, risk="medium",
+            posted_at=date(2026, 8, 20), first_seen_at=first_seen,
+        ),
+        _detail(
+            "low-d", grade="D", score=98, risk="low",
+            posted_at=date(2026, 8, 20), first_seen_at=first_seen,
+        ),
+        _detail(
+            "low-b", grade="B", score=60, risk="low",
+            posted_at=date(2026, 8, 20), first_seen_at=first_seen,
+        ),
+    ])
+
+    assert [item.source_external_id for item in service.queue()] == [
+        "low-b",
+        "low-d",
+        "medium-a",
+        "high-a",
+    ]
+
+
+def test_review_queue_orders_complete_set_before_applying_limit() -> None:
+    first_seen = datetime(2026, 8, 20, 12, tzinfo=UTC)
+    service, _, _ = _service([
+        _detail(
+            "high-score-skip", grade="A", score=100, risk="high",
+            posted_at=date(2026, 8, 20), first_seen_at=first_seen,
+        ),
+        _detail(
+            "low-score-apply", grade="B", score=1, risk="low",
+            posted_at=date(2026, 8, 19), first_seen_at=first_seen,
+        ),
+    ])
+
+    assert [item.source_external_id for item in service.queue(limit=1)] == ["low-score-apply"]
+
+
+def test_review_queue_excludes_unscored_details_without_hiding_scored_leads() -> None:
+    first_seen = datetime(2026, 8, 20, 12, tzinfo=UTC)
+    service, _, _ = _service([
+        _detail(
+            "unscored", grade=None, score=None, risk=None,
+            posted_at=date(2026, 8, 20), first_seen_at=first_seen,
+        ),
+        _detail(
+            "scored", grade="A", score=90, risk="low",
+            posted_at=date(2026, 8, 19), first_seen_at=first_seen,
+        ),
+    ])
+
+    assert [item.source_external_id for item in service.queue()] == ["scored"]
 
 
 def test_review_actions_mutate_only_reviewed_skip_and_packet() -> None:
