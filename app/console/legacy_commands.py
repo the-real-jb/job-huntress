@@ -12,6 +12,7 @@ from sqlalchemy import Engine
 
 from app.console.output import emit, emit_error, emit_human
 from app.console.runtime import ConsoleContext
+from app.console.schemas import OutputFormat
 from app.domain.enums import ApplicationStatus
 from app.ingest.email_alerts import ImapMailSource, MailFetchError
 from app.ingest.job_url_parser import FetchBlocked, ThinExtraction, import_from_url
@@ -20,12 +21,14 @@ from app.llm.provider import get_provider
 from app.security.persisted_value_policy import JsonValue
 from app.services.build_packet import generate_packet
 from app.services.import_job import import_and_score
+from app.services.job_query_service import JobNotFound
+from app.services.job_workflow_service import JobWorkflowService
 from app.services.scan_inbox import ScanSummary, scan_inbox
 from app.services.score_job import rescore
 from app.tracker.db import session_scope
 from app.tracker.migrations import DatabasePermissionsError
 from app.tracker.repository import JobRepository
-from app.tracker.status_manager import transition
+from app.tracker.status_manager import InvalidTransition
 
 _SINCE_RE = re.compile(r"(\d+)d")
 
@@ -280,21 +283,19 @@ def register_legacy_commands(app: typer.Typer) -> None:
         ctx: typer.Context,
         job_id: str = typer.Option(..., "--job-id"),
         target: ApplicationStatus = typer.Option(..., "--set"),
+        output_format: OutputFormat | None = typer.Option(None, "--format"),
     ) -> None:
         """Update a job's status."""
         context = get_context(ctx)
-        engine = _engine_or_exit(context)
-        with session_scope(engine) as session:
-            repo = JobRepository(session)
-            lead = repo.get(job_id)
-            if lead is None:
-                _error_and_exit(context, f"No job with id {job_id}")
-            try:
-                repo.update(transition(lead, target))
-            except Exception as exc:
-                _error_and_exit(context, str(exc))
-            data = {"job_id": lead.id, "status": lead.status.value}
-            human = f"Job {lead.id} is now {lead.status.value}"
+        if output_format is not None:
+            context.output_format = output_format
+        _engine_or_exit(context)
+        try:
+            result = JobWorkflowService(context.uow_factory).change_status(job_id, target)
+        except (JobNotFound, InvalidTransition) as exc:
+            _error_and_exit(context, str(exc))
+        data = result.model_dump(mode="json")
+        human = f"Job {result.job_id} is now {result.current.value}"
         _emit(
             context,
             "status",

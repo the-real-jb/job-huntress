@@ -1,23 +1,19 @@
 """The Typer/Rich command shell for Huntress."""
 
 import sys
-from datetime import UTC, datetime
-from typing import cast
 
 import click
 import typer
-from alembic.util.exc import CommandError
 
 from app.config.settings import Settings
+from app.console.demo_commands import register_demo_commands
+from app.console.job_commands import register_job_commands
 from app.console.legacy_commands import get_context, register_legacy_commands, run_inbox
-from app.console.output import emit, emit_error
 from app.console.runtime import ConsoleContext
+from app.console.scan_commands import register_scan_commands, run_source_scan
 from app.console.schemas import OutputFormat
-from app.security.persisted_value_policy import JsonValue
 from app.security.pii_redaction import configure_logging
-from app.services.demo_source import ensure_demo_source
 from app.services.scan_sources import ScanTrigger
-from app.tracker.migrations import DatabasePermissionsError
 
 app = typer.Typer(name="huntress", no_args_is_help=True, rich_markup_mode="rich")
 scan_app = typer.Typer(no_args_is_help=True, help="Run safe recruiter-source scans.")
@@ -38,35 +34,6 @@ def root(
     configure_logging(context.settings.log_level)
 
 
-def _run_source_scan(ctx: typer.Context, subscription: list[str] | None) -> None:
-    context = get_context(ctx)
-    try:
-        subscription_ids = subscription or [
-            ensure_demo_source(context.uow_factory, now=datetime.now(UTC))
-        ]
-        result = context.scan_service.run(subscription_ids, ScanTrigger.MANUAL)
-    except (CommandError, DatabasePermissionsError) as exc:
-        emit_error(str(exc), no_color=context.no_color)
-        raise typer.Exit(code=1) from None
-    emit(
-        "scan.run",
-        cast(JsonValue, result.model_dump(mode="json")),
-        context.output_format,
-        no_color=context.no_color,
-    )
-    if result.status != "succeeded":
-        raise typer.Exit(code=1)
-
-
-@scan_app.command("run")
-def scan_run(
-    ctx: typer.Context,
-    subscription: list[str] | None = typer.Option(None, "--subscription"),
-) -> None:
-    """Scan configured recruiter sources; defaults to the offline demo."""
-    _run_source_scan(ctx, subscription)
-
-
 @scan_app.command("inbox")
 def scan_inbox(
     ctx: typer.Context,
@@ -82,13 +49,22 @@ def scan_inbox(
 @demo_app.command("run")
 def demo_run(ctx: typer.Context) -> None:
     """Persist and render the safe offline demo scan."""
-    _run_source_scan(ctx, None)
+    run_source_scan(
+        get_context(ctx),
+        subscription=None,
+        source="demo",
+        all_sources=False,
+        trigger=ScanTrigger.DEMO,
+    )
 
 
 app.add_typer(scan_app, name="scan")
 app.add_typer(jobs_app, name="jobs")
 app.add_typer(review_app, name="review")
 app.add_typer(demo_app, name="demo")
+register_scan_commands(scan_app)
+register_job_commands(jobs_app)
+register_demo_commands(demo_app)
 register_legacy_commands(app)
 
 

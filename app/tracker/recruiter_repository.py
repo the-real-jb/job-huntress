@@ -37,11 +37,10 @@ class SourceRepository(_Repository):
     def get_subscription(self, subscription_id: str) -> SourceSubscription | None:
         return self.session.get(SourceSubscription, subscription_id)
 
-    def list_enabled_subscriptions(self, source_id: str) -> list[SourceSubscription]:
-        statement = select(SourceSubscription).where(
-            SourceSubscription.source_definition_id == source_id,
-            col(SourceSubscription.enabled).is_(True),
-        )
+    def list_enabled_subscriptions(self, source_id: str | None = None) -> list[SourceSubscription]:
+        statement = select(SourceSubscription).where(col(SourceSubscription.enabled).is_(True))
+        if source_id is not None:
+            statement = statement.where(SourceSubscription.source_definition_id == source_id)
         return list(self.session.exec(statement).all())
 
     def add_definition(self, row: SourceDefinition) -> SourceDefinition:
@@ -63,6 +62,13 @@ class ScanRepository(_Repository):
 
 
 class PostingRepository(_Repository):
+    def get_lead(self, lead_id: str) -> JobLead | None:
+        return self.session.get(JobLead, lead_id)
+
+    def list_leads(self) -> list[JobLead]:
+        statement = select(JobLead).order_by(col(JobLead.fit_score).desc(), JobLead.id)
+        return list(self.session.exec(statement).all())
+
     def get_by_external_identity(self, source_id: str, external_id: str) -> SourcePosting | None:
         statement = select(SourcePosting).where(
             SourcePosting.source_definition_id == source_id,
