@@ -1,4 +1,5 @@
 from datetime import UTC, date, datetime
+from hashlib import sha256
 
 import pytest
 from sqlalchemy import event
@@ -167,6 +168,38 @@ def test_secret_item_creates_only_safe_quarantine_observation(engine) -> None:
         assert session.exec(select(PostingSnapshot)).all() == []
         assert session.exec(select(AnalysisFinding)).all() == []
         assert session.exec(select(OutboxEvent)).all() == []
+
+
+def test_quarantine_page_detaches_from_mutated_connector_exception(engine) -> None:
+    """Safe-page quarantine values retain the digest observed at the boundary."""
+    from app.services.scan_sources import ScanService, ScanTrigger
+
+    class MutatingConnector:
+        source_id = "mutating-unsafe"
+        version = "1"
+        config_schema_version = "1"
+        capabilities = SourceCapabilities()
+
+        def scan_safely(self, request, checkpoint, policy):
+            del request, checkpoint, policy
+            error = QuarantinedPosting(
+                "posting contains secret material", external_id="actual-secret"
+            )
+            page = SafeScanPage(items=(error,), response_metadata={})
+            error.external_id_hash = "forged"
+            return page
+
+    _add_subscription(engine, "mutating-unsafe")
+    registry = ConnectorRegistry()
+    registry.register(MutatingConnector())
+    ScanService(
+        make_uow_factory(engine), registry, load_rules(), load_variants(),
+        clock=lambda: datetime(2026, 8, 16, tzinfo=UTC),
+    ).run(["mutating-unsafe-default"], ScanTrigger.MANUAL)
+
+    with Session(engine) as session:
+        observation = session.exec(select(ScanObservation)).one()
+        assert observation.external_id == f"quarantine-{sha256(b'actual-secret').hexdigest()}"
 
 
 @pytest.mark.parametrize(

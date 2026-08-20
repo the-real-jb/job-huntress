@@ -8,11 +8,11 @@ import pytest
 from app.documents.resume_variant_selector import load_variants
 from app.domain.job import RawSource
 from app.scoring.scoring_rules import load_rules
-from app.security.posting_sanitizer import QuarantinedPosting, SanitizedPosting
+from app.security.posting_sanitizer import SanitizedPosting
 from app.security.source_policy import AccessMethod, SourcePolicy, SourcePolicyError
 from app.services.analyze_posting import analyze_posting
 from app.sources.contracts import DiscoveredPosting, ScanRequest, SourceCheckpoint, SourceConfig
-from app.sources.registry import SafeScanPage
+from app.sources.registry import QuarantinedPostingValue, SafeScanPage
 
 FIXED_NOW = datetime(2026, 8, 16, tzinfo=UTC)
 
@@ -121,7 +121,7 @@ def test_safe_scan_returns_quarantines_without_aborting_the_page(
     )
 
     assert isinstance(safe_page.items[0], SanitizedPosting)
-    assert isinstance(safe_page.items[1], QuarantinedPosting)
+    assert isinstance(safe_page.items[1], QuarantinedPostingValue)
     assert isinstance(safe_page.items[2], SanitizedPosting)
 
 
@@ -168,7 +168,7 @@ def test_registry_safe_scan_returns_quarantines_before_callers_can_analyze(
     )
 
     assert isinstance(safe_page.items[0], SanitizedPosting)
-    assert isinstance(safe_page.items[1], QuarantinedPosting)
+    assert isinstance(safe_page.items[1], QuarantinedPostingValue)
     assert isinstance(safe_page.items[2], SanitizedPosting)
 
 

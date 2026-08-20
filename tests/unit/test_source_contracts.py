@@ -1,9 +1,11 @@
+from dataclasses import FrozenInstanceError
 from datetime import UTC, datetime
 
 import pytest
 from pydantic import ValidationError
 
 from app.security.persisted_value_policy import UnsafePersistedValue
+from app.security.posting_sanitizer import QuarantinedPosting
 from app.sources.contracts import (
     DiscoveredPosting,
     ScanPage,
@@ -13,7 +15,7 @@ from app.sources.contracts import (
     SourceConfig,
     SourceConnector,
 )
-from app.sources.registry import SafeScanPage
+from app.sources.registry import QuarantinedPostingValue, SafeScanPage
 
 
 class StructuralConnector:
@@ -124,3 +126,16 @@ def test_safe_scan_page_cannot_be_mutated_after_validation() -> None:
     assert page.response_metadata == {"items": ["safe"], "nested": {"page": 1}}
     with pytest.raises(TypeError):
         page.response_metadata["nested"]["Authorization"] = "actual-secret"
+
+
+def test_safe_scan_page_converts_mutable_quarantine_to_frozen_value() -> None:
+    error = QuarantinedPosting("posting contains secret material", external_id="actual-secret")
+    page = SafeScanPage(items=(error,), response_metadata={})
+    item = page.items[0]
+
+    assert isinstance(item, QuarantinedPostingValue)
+    original_hash = item.external_id_hash
+    error.external_id_hash = "forged"
+    assert item.external_id_hash == original_hash
+    with pytest.raises(FrozenInstanceError):
+        item.external_id_hash = "forged"

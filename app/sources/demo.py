@@ -19,7 +19,7 @@ from app.sources.contracts import (
     SourceCheckpoint,
     SourceConfig,
 )
-from app.sources.registry import SafeScanPage
+from app.sources.registry import QuarantinedPostingValue, SafeScanPage
 
 DEMO_SOURCE_ID = "demo"
 _ITEMS = (
@@ -73,12 +73,12 @@ class DemoConnector:
             raise SourcePolicyError("demo connector requires a demo source policy")
         validate_source_policy(policy, now=now)
         page = self.scan(request, checkpoint)
-        safe_items: list[SanitizedPosting | QuarantinedPosting] = []
+        safe_items: list[SanitizedPosting | QuarantinedPostingValue] = []
         for item in page.items:
             try:
                 safe_items.append(sanitize_posting(item, retained_fields=policy.retained_fields))
             except QuarantinedPosting as exc:
-                safe_items.append(exc)
+                safe_items.append(QuarantinedPostingValue.from_exception(exc))
         return SafeScanPage(
             items=tuple(safe_items),
             response_metadata=page.response_metadata,

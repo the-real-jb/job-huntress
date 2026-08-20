@@ -21,7 +21,7 @@ from app.security.source_policy import AccessMethod, SourcePolicy
 from app.services.analyze_posting import analyze_posting
 from app.services.event_rows import outbox_row
 from app.sources.contracts import ScanRequest, SourceConfig
-from app.sources.registry import ConnectorRegistry
+from app.sources.registry import ConnectorRegistry, QuarantinedPostingValue
 from app.tracker.models import AuditEvent, JobLead
 from app.tracker.recruiter_models import (
     AnalysisFinding,
@@ -154,14 +154,14 @@ class ScanService:
             self._persist_response_metadata(run.id, page.response_metadata)
             for item in page.items:
                 counts["observed"] += 1
-                if isinstance(item, QuarantinedPosting):
+                if isinstance(item, QuarantinedPostingValue):
                     self._record_quarantine(run.id, item)
                     counts["quarantined"] += 1
                     continue
                 outcome = self._persist_item(run.id, context.source, item)
                 counts[outcome] += 1
         except QuarantinedPosting as exc:
-            self._record_quarantine(run.id, exc)
+            self._record_quarantine(run.id, QuarantinedPostingValue.from_exception(exc))
             counts["observed"] += 1
             counts["quarantined"] += 1
         except Exception:
@@ -207,7 +207,7 @@ class ScanService:
                 uow.scans.add_run(run)
                 uow.commit()
 
-    def _record_quarantine(self, run_id: str, error: QuarantinedPosting) -> None:
+    def _record_quarantine(self, run_id: str, error: QuarantinedPostingValue) -> None:
         with self._uow_factory() as uow:
             uow.postings.add_observation(ScanObservation(
                 scan_run_id=run_id,
@@ -219,7 +219,7 @@ class ScanService:
             uow.commit()
 
     @staticmethod
-    def _quarantine_error_code(error: QuarantinedPosting) -> str:
+    def _quarantine_error_code(error: QuarantinedPostingValue) -> str:
         """Map vetted sanitizer reasons to a small, content-free code set."""
         if error.reason == "posting text exceeds 1 MiB":
             return "text_too_large"

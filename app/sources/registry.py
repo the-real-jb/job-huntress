@@ -24,17 +24,37 @@ class UnsafeConnectorError(TypeError):
 
 
 @dataclass(frozen=True)
+class QuarantinedPostingValue:
+    """Immutable, content-free representation of a rejected connector item."""
+
+    reason: str
+    external_id_hash: str
+
+    @classmethod
+    def from_exception(cls, error: QuarantinedPosting) -> QuarantinedPostingValue:
+        return cls(reason=error.reason, external_id_hash=error.external_id_hash)
+
+
+@dataclass(frozen=True)
 class SafeScanPage:
     """Immutable, sanitized scan output available to persistence services."""
 
-    items: tuple[SanitizedPosting | QuarantinedPosting, ...]
+    items: tuple[SanitizedPosting | QuarantinedPostingValue, ...]
     response_metadata: dict[str, JsonValue]
 
     def __post_init__(self) -> None:
         validated = validate_persisted_json(self.response_metadata, context="metadata")
         if not isinstance(validated, dict):
             raise TypeError("response metadata must be a JSON object")
-        object.__setattr__(self, "items", tuple(self.items))
+        frozen_items: list[SanitizedPosting | QuarantinedPostingValue] = []
+        for item in self.items:
+            if isinstance(item, QuarantinedPosting):
+                frozen_items.append(QuarantinedPostingValue.from_exception(item))
+            elif isinstance(item, QuarantinedPostingValue | SanitizedPosting):
+                frozen_items.append(item)
+            else:
+                raise TypeError("safe scan items must be sanitized postings or quarantines")
+        object.__setattr__(self, "items", tuple(frozen_items))
         object.__setattr__(self, "response_metadata", freeze_json_object(validated))
 
 
