@@ -7,7 +7,7 @@ from uuid import UUID
 import pytest
 from alembic import command
 from alembic.config import Config
-from sqlalchemy import JSON, inspect
+from sqlalchemy import JSON, inspect, text
 from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session
 
@@ -114,6 +114,8 @@ RECRUITER_COLUMNS = {
         "source_posting_id",
         "redacted_text",
         "normalized_text",
+        "title",
+        "company",
         "sanitized_payload",
         "original_content_hash",
         "stored_content_hash",
@@ -249,7 +251,7 @@ def finding() -> AnalysisFinding:
 
 def test_recruiter_migration_defines_exact_table_set(settings: Settings) -> None:
     engine = create_engine_for(settings)
-    upgrade_database(engine, "0002_recruiter_slice")
+    upgrade_database(engine)
 
     module_table_names = {
         value.__tablename__
@@ -259,12 +261,14 @@ def test_recruiter_migration_defines_exact_table_set(settings: Settings) -> None
         and getattr(value, "__tablename__", None) is not None
     }
     assert module_table_names == RECRUITER_TABLES
-    assert set(inspect(engine).get_table_names()) == RECRUITER_TABLES | LEGACY_SCHEMA_TABLES
+    assert set(inspect(engine).get_table_names()) == (
+        RECRUITER_TABLES | LEGACY_SCHEMA_TABLES | {"email_scan_state"}
+    )
 
 
 def test_recruiter_schema_has_required_columns_and_constraints(settings: Settings) -> None:
     engine = create_engine_for(settings)
-    upgrade_database(engine, "0002_recruiter_slice")
+    upgrade_database(engine)
     schema = inspect(engine)
 
     assert {
@@ -395,6 +399,41 @@ def test_recruiter_ids_are_full_uuids_and_timestamps_are_utc() -> None:
 
     assert str(UUID(generated)) == generated
     assert timestamp.tzinfo is UTC
+
+
+def test_snapshot_metadata_migration_preserves_existing_evidence(settings: Settings) -> None:
+    engine = create_engine_for(settings)
+    upgrade_database(engine, "0003_email_scan_state")
+    with engine.begin() as connection:
+        connection.execute(text(
+            "INSERT INTO source_definition "
+            "(id, adapter_kind, adapter_version, config_schema_version, display_name, "
+            "credibility_tier, access_method, enabled, config_json, retained_fields, created_at) "
+            "VALUES ('source', 'demo', '1', '1', 'Source', 'official_board', 'demo', 1, "
+            "'{}', '[]', '2026-08-20 00:00:00')"
+        ))
+        connection.execute(text(
+            "INSERT INTO source_posting "
+            "(id, source_definition_id, external_id, canonical_url, availability, "
+            "first_seen_at, last_seen_at) VALUES "
+            "('posting', 'source', 'job-1', 'https://example.test/jobs/1', 'open', "
+            "'2026-08-20 00:00:00', '2026-08-20 00:00:00')"
+        ))
+        connection.execute(text(
+            "INSERT INTO posting_snapshot "
+            "(id, source_posting_id, redacted_text, normalized_text, sanitized_payload, "
+            "original_content_hash, stored_content_hash, fetched_at, created_at) VALUES "
+            "('snapshot', 'posting', 'evidence', 'evidence', '{}', 'original', 'stored', "
+            "'2026-08-20 00:00:00', '2026-08-20 00:00:00')"
+        ))
+
+    upgrade_database(engine)
+
+    with engine.connect() as connection:
+        row = connection.execute(text(
+            "SELECT redacted_text, title, company FROM posting_snapshot WHERE id = 'snapshot'"
+        )).one()
+    assert row == ("evidence", None, None)
 
 
 def test_snapshot_identity_is_unique(settings: Settings) -> None:

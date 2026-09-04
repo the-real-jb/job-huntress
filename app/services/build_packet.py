@@ -29,7 +29,7 @@ left to chance:
   The brief's reference `generate_packet` reconstructed `RedFlagResult`
   with a hardcoded `recommendation=Recommendation.APPLY`, which would
   render "Recommendation: apply" on a packet for a job whose own red-flag
-  scan actually said SKIP. `_recommendation_for` mirrors
+  scan actually said SKIP. `recommendation_for` mirrors
   `app.scoring.red_flags.detect_red_flags`'s exact risk-level/grade
   branching so the derived recommendation matches what detection would say
   today, without a schema migration this task was not scoped to make.
@@ -59,7 +59,7 @@ from pathlib import Path
 
 from app.documents.application_packet import build_packet, export_packet
 from app.documents.resume_variant_selector import load_variants, select_variant
-from app.domain.enums import Grade, Recommendation, RiskLevel
+from app.domain.enums import Grade, RiskLevel
 from app.domain.job import ParsedJob, RawSource
 from app.domain.scoring import ComponentScore, FitResult, RedFlagResult
 from app.domain.variants import ResumeVariant, VariantChoice
@@ -67,22 +67,9 @@ from app.llm.provider import LLMProvider
 from app.parsing.job_parser import parse_job
 from app.scoring.scoring_rules import load_rules
 from app.security.audit_log import AuditLogger, EventType
+from app.services.recommendation import recommendation_for
 from app.tracker.models import ApplicationPacketRow, JobLead
 from app.tracker.repository import JobRepository
-
-
-def _recommendation_for(risk_level: RiskLevel, grade: Grade) -> Recommendation:
-    """Mirror `app.scoring.red_flags.detect_red_flags`'s recommendation logic.
-
-    Only `risk_level` is persisted on `JobLead`, not `recommendation`
-    itself, so it must be re-derived from `risk_level` and `fit_grade`
-    rather than assumed to always be APPLY.
-    """
-    if risk_level is RiskLevel.HIGH:
-        return Recommendation.SKIP
-    if risk_level is RiskLevel.MEDIUM or grade in (Grade.C, Grade.D):
-        return Recommendation.INVESTIGATE
-    return Recommendation.APPLY
 
 
 def _resolve_variant_choice(
@@ -173,7 +160,7 @@ def generate_packet(
     flags = RedFlagResult(
         red_flags=lead.red_flags,
         risk_level=risk_level,
-        recommendation=_recommendation_for(risk_level, fit.grade),
+        recommendation=recommendation_for(risk_level, fit.grade),
     )
 
     variants = load_variants()

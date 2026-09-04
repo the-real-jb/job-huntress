@@ -1,293 +1,87 @@
-import argparse
-import re
-import sys
-from datetime import date, timedelta
-from pathlib import Path
+"""The Typer/Rich command shell for Huntress."""
 
-from alembic.util.exc import CommandError
+import sys
+
+import click
+import typer
 
 from app.config.settings import Settings
-from app.domain.enums import ApplicationStatus
-from app.ingest.email_alerts import ImapMailSource, MailFetchError
-from app.ingest.job_url_parser import FetchBlocked, ThinExtraction, import_from_url
-from app.ingest.manual_import import import_from_file, import_from_stdin
-from app.llm.provider import get_provider
-from app.scoring.scoring_rules import load_rules
+from app.console.demo_commands import register_demo_commands
+from app.console.job_commands import register_job_commands
+from app.console.legacy_commands import get_context, register_legacy_commands, run_inbox
+from app.console.output import emit_error
+from app.console.review_commands import register_review_command
+from app.console.runtime import ConsoleContext
+from app.console.scan_commands import register_scan_commands, run_source_scan
+from app.console.schemas import OutputFormat
 from app.security.pii_redaction import configure_logging
-from app.services.build_packet import generate_packet
-from app.services.import_job import import_and_score
-from app.services.scan_inbox import ScanSummary, scan_inbox
-from app.services.score_job import rescore
-from app.tracker.db import create_engine_for, init_db, session_scope
-from app.tracker.migrations import DatabasePermissionsError
-from app.tracker.repository import JobRepository
-from app.tracker.status_manager import transition
+from app.services.scan_sources import ScanTrigger
+from app.tracker.migrations import DatabaseSetupError
 
-_SINCE_RE = re.compile(r"(\d+)d")
+app = typer.Typer(name="huntress", no_args_is_help=True, rich_markup_mode="rich")
+scan_app = typer.Typer(no_args_is_help=True, help="Run safe recruiter-source scans.")
+jobs_app = typer.Typer(no_args_is_help=True, help="Browse recruiter jobs.")
+demo_app = typer.Typer(no_args_is_help=True, help="Run the local offline demo.")
 
 
-def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(
-        prog="python -m app", description="AI consulting opportunity copilot"
-    )
-    sub = parser.add_subparsers(dest="command", required=True)
-
-    ingest = sub.add_parser("ingest", help="Import a job posting")
-    group = ingest.add_mutually_exclusive_group(required=True)
-    group.add_argument("--file", type=Path)
-    group.add_argument("--url")
-    group.add_argument("--stdin", action="store_true")
-
-    score = sub.add_parser("score", help="Re-score a stored job")
-    score.add_argument("--job-id", required=True)
-
-    packet = sub.add_parser("packet", help="Generate an application packet")
-    packet.add_argument("--job-id", required=True)
-    packet.add_argument("--cover-letter", action="store_true")
-    packet.add_argument(
-        "--enrich",
-        action="store_true",
-        help=(
-            "Draft a company-recon-aware cover letter and a research checklist with the LLM. "
-            "Degrades to the ordinary packet plus a note (never an error) when no API key is "
-            "configured, no résumé file is found at data/resumes/resume.json, or the company "
-            "name is not known for this job."
-        ),
-    )
-
-    listing = sub.add_parser("list", help="List stored jobs")
-    listing.add_argument("--status", choices=[s.value for s in ApplicationStatus])
-    listing.add_argument("--grade", choices=["A", "B", "C", "D"])
-
-    status = sub.add_parser("status", help="Update a job's status")
-    status.add_argument("--job-id", required=True)
-    status.add_argument("--set", required=True, choices=[s.value for s in ApplicationStatus])
-
-    followups = sub.add_parser("followups", help="Show follow-ups")
-    followups.add_argument("--due", action="store_true")
-
-    export = sub.add_parser("export", help="Print a stored job as text")
-    export.add_argument("--job-id", required=True)
-
-    scan = sub.add_parser("scan", help="Ingest job-alert emails over IMAP")
-    scan.add_argument("--since", default="7d", help="e.g. '7d' for the last 7 days")
-    scan.add_argument("--folder", default=None, help="Defaults to IMAP_FOLDER (INBOX)")
-    scan.add_argument("--limit", type=int, default=None, help="Cap on messages fetched")
-    scan.add_argument("--dry-run", action="store_true", help="Report without writing")
-
-    return parser
+@app.callback()
+def root(
+    ctx: typer.Context,
+    output_format: OutputFormat = typer.Option(OutputFormat.HUMAN, "--format"),
+    no_color: bool = typer.Option(False, "--no-color"),
+) -> None:
+    """AI consulting opportunity copilot."""
+    context = ConsoleContext(Settings(), output_format=output_format, no_color=no_color)
+    ctx.obj = context
+    configure_logging(context.settings.log_level)
 
 
-def _parse_since(value: str) -> date:
-    match = _SINCE_RE.fullmatch(value.strip())
-    if not match:
-        raise ValueError(f"--since must look like '7d' (days back), got {value!r}")
-    return date.today() - timedelta(days=int(match.group(1)))
+@scan_app.command("inbox")
+def scan_inbox(
+    ctx: typer.Context,
+    since: str = typer.Option("7d", "--since"),
+    folder: str | None = typer.Option(None, "--folder"),
+    limit: int | None = typer.Option(None, "--limit"),
+    dry_run: bool = typer.Option(False, "--dry-run"),
+) -> None:
+    """Ingest job-alert email from IMAP."""
+    run_inbox(ctx, since, folder, limit, dry_run)
 
 
-def _print_scan_summary(summary: ScanSummary, folder: str, since: date) -> None:
-    days = max((date.today() - since).days, 0)
-    verb = "Would scan" if summary.dry_run else "Scanned"
-    print(f"{verb} {summary.messages_scanned} alert email(s) from {folder} (last {days} days)")
-    new_count = len(summary.scored) + len(summary.stubs)
-    print(
-        f"  {summary.postings_found} postings found · {new_count} new · "
-        f"{summary.already_tracked} already tracked"
-    )
-    print(
-        f"  {len(summary.scored)} scored from the posting page · {len(summary.stubs)} saved as "
-        "stubs (source blocked automated fetch)"
+@demo_app.command("run")
+def demo_run(ctx: typer.Context) -> None:
+    """Persist and render the safe offline demo scan."""
+    run_source_scan(
+        get_context(ctx),
+        subscription=None,
+        source="demo",
+        all_sources=False,
+        trigger=ScanTrigger.DEMO,
     )
 
-    gradeable = [lead for lead in summary.scored if lead.fit_grade in ("A", "B")]
-    if gradeable:
-        print("\nNew A/B leads:")
-        for lead in sorted(gradeable, key=lambda lead: lead.fit_score or 0, reverse=True):
-            print(
-                f"  {lead.id}  {lead.fit_grade}   {lead.fit_score:>3}  {lead.role_title} "
-                f"— {lead.company or '?'} ({lead.source})"
-            )
 
-    if summary.stubs:
-        print("\nStubs needing a paste:")
-        for lead in summary.stubs:
-            print(
-                f"  {lead.id}  —   —  {lead.role_title} — {lead.company or '?'} ({lead.source})"
-            )
-
-    if summary.dry_run:
-        print("\nDry run: nothing was written.")
+app.add_typer(scan_app, name="scan")
+app.add_typer(jobs_app, name="jobs")
+app.add_typer(demo_app, name="demo")
+register_scan_commands(scan_app)
+register_job_commands(jobs_app)
+register_demo_commands(demo_app)
+register_review_command(app)
+register_legacy_commands(app)
 
 
 def main(argv: list[str] | None = None) -> int:
-    args = build_parser().parse_args(argv)
-    settings = Settings()
-    configure_logging(settings.log_level)
-
+    """Keep the integer-return contract used by the legacy Python API."""
     try:
-        engine = create_engine_for(settings)
-        init_db(engine)
-    except DatabasePermissionsError as exc:
-        print(
-            f"Cannot use SQLite data directory or database at {settings.data_dir}: {exc}",
-            file=sys.stderr,
-        )
+        result = app(args=argv, prog_name="huntress", standalone_mode=False)
+        return int(result or 0)
+    except click.exceptions.Exit as exc:
+        return exc.exit_code
+    except click.ClickException as exc:
+        exc.show(file=sys.stderr)
+        return exc.exit_code
+    except click.Abort:
+        return 130
+    except DatabaseSetupError as exc:
+        emit_error(exc.safe_diagnostic, no_color=True)
         return 1
-    except CommandError as exc:
-        # A raw Alembic traceback is not something a CLI user should ever
-        # see -- this is a migration/config problem, not something the
-        # user's job data caused, so it is reported the same clean way as
-        # the permissions error above rather than propagating.
-        print(f"Database migration failed: {exc}", file=sys.stderr)
-        return 1
-    provider = get_provider(settings)
-    rules = load_rules()
-
-    with session_scope(engine) as session:
-        repo = JobRepository(session)
-
-        if args.command == "ingest":
-            try:
-                if args.file:
-                    raw = import_from_file(args.file)
-                elif args.url:
-                    raw = import_from_url(args.url)
-                else:
-                    raw = import_from_stdin(sys.stdin)
-            except (FetchBlocked, ThinExtraction, FileNotFoundError, ValueError) as exc:
-                print(str(exc), file=sys.stderr)
-                return 1
-            lead = import_and_score(raw, repo, provider, rules)
-            print(f"Job {lead.id}: {lead.role_title} — {lead.fit_score}/100 Grade {lead.fit_grade}")
-            if lead.red_flags:
-                print(f"  Red flags: {'; '.join(lead.red_flags)}")
-            return 0
-
-        if args.command == "score":
-            try:
-                lead = rescore(args.job_id, repo, rules)
-            except KeyError as exc:
-                print(str(exc), file=sys.stderr)
-                return 1
-            print(f"Job {lead.id}: {lead.fit_score}/100 Grade {lead.fit_grade}")
-            for component in lead.score_breakdown:
-                print(
-                    f"  {component['name']}: {component['awarded']}/{component['possible']} "
-                    f"— {component['reason']}"
-                )
-            return 0
-
-        if args.command == "packet":
-            try:
-                path = generate_packet(
-                    args.job_id,
-                    repo,
-                    provider,
-                    settings.data_dir / "application_packets",
-                    include_cover_letter=args.cover_letter,
-                    enrich=args.enrich,
-                    resume_path=settings.data_dir / "resumes" / "resume.json",
-                )
-            except KeyError as exc:
-                print(str(exc), file=sys.stderr)
-                return 1
-            print(f"Wrote {path}")
-            print("Review it, then apply manually. This tool never submits applications.")
-            return 0
-
-        if args.command == "list":
-            status = ApplicationStatus(args.status) if args.status else None
-            for lead in repo.list(status=status, grade=args.grade):
-                print(
-                    f"{lead.id}  {lead.fit_grade}  {lead.fit_score:>3}  {lead.role_title} "
-                    f"— {lead.company or '?'}"
-                )
-            return 0
-
-        if args.command == "status":
-            target_lead = repo.get(args.job_id)
-            if target_lead is None:
-                print(f"No job with id {args.job_id}", file=sys.stderr)
-                return 1
-            try:
-                repo.update(transition(target_lead, ApplicationStatus(args.set)))
-            except Exception as exc:
-                print(str(exc), file=sys.stderr)
-                return 1
-            print(f"Job {target_lead.id} is now {target_lead.status.value}")
-            return 0
-
-        if args.command == "followups":
-            today = date.today()
-            # Follow-up tracking spans two statuses: APPLIED (not yet due)
-            # and FOLLOW_UP_DUE (the status literally named for this list).
-            # Interviewing/rejected/closed/skip leads must stay excluded --
-            # a stale follow-up date on a lead that has already moved past
-            # "applied" is not something to chase.
-            leads = repo.list(status=ApplicationStatus.APPLIED) + repo.list(
-                status=ApplicationStatus.FOLLOW_UP_DUE
-            )
-            for lead in leads:
-                if lead.follow_up_date and (not args.due or lead.follow_up_date <= today):
-                    print(
-                        f"{lead.id}  due {lead.follow_up_date}  {lead.role_title} "
-                        f"— {lead.company or '?'}"
-                    )
-            return 0
-
-        if args.command == "export":
-            export_lead = repo.get(args.job_id)
-            if export_lead is None:
-                print(f"No job with id {args.job_id}", file=sys.stderr)
-                return 1
-            print(export_lead.description_clean)
-            return 0
-
-        if args.command == "scan":
-            if not settings.has_imap:
-                print(
-                    "No IMAP account configured -- `scan` needs IMAP_HOST, IMAP_USER, and "
-                    "IMAP_PASSWORD (an app password, not your real one; see .env.example). "
-                    "Every other command works without this.",
-                    file=sys.stderr,
-                )
-                return 1
-            # Guaranteed non-None by `settings.has_imap` above.
-            assert settings.imap_host is not None
-            assert settings.imap_user is not None
-            assert settings.imap_password is not None
-
-            try:
-                since = _parse_since(args.since)
-            except ValueError as exc:
-                print(str(exc), file=sys.stderr)
-                return 1
-
-            folder = args.folder or settings.imap_folder
-            mail_source = ImapMailSource(
-                settings.imap_host,
-                settings.imap_port,
-                settings.imap_user,
-                settings.imap_password,
-                use_ssl=settings.imap_use_ssl,
-            )
-            try:
-                summary = scan_inbox(
-                    mail_source,
-                    repo,
-                    provider,
-                    rules,
-                    imap_host=settings.imap_host,
-                    imap_user=settings.imap_user,
-                    folder=folder,
-                    since=since,
-                    limit=args.limit,
-                    dry_run=args.dry_run,
-                )
-            except MailFetchError as exc:
-                print(str(exc), file=sys.stderr)
-                return 1
-            _print_scan_summary(summary, folder, since)
-            return 0
-
-    return 0

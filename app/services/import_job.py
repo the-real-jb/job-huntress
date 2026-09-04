@@ -18,15 +18,13 @@ trail of the attempt at all; this records a `JOB_IMPORTED` event with
 named events, and a re-import is still, at heart, an import attempt.
 """
 
-from app.documents.resume_variant_selector import load_variants, select_variant
+from app.documents.resume_variant_selector import load_variants
 from app.domain.job import RawSource
 from app.ingest.dedupe import find_existing
 from app.llm.provider import LLMProvider
-from app.parsing.job_parser import parse_job
-from app.scoring.fit_score import score_job
-from app.scoring.red_flags import detect_red_flags
 from app.scoring.scoring_rules import ScoringRules
 from app.security.audit_log import AuditLogger, EventType
+from app.services.analyze_posting import analyze_posting
 from app.tracker.models import JobLead
 from app.tracker.repository import JobRepository
 
@@ -35,46 +33,27 @@ def import_and_score(
     raw: RawSource, repo: JobRepository, provider: LLMProvider, rules: ScoringRules
 ) -> JobLead:
     audit = AuditLogger(repo)
-    job = parse_job(raw, rules)
+    analysis = analyze_posting(raw, rules, load_variants())
 
-    existing = find_existing(repo, job, raw.source_url)
+    existing = find_existing(repo, analysis.parsed_job, raw.source_url)
     if existing is not None:
         audit.record(
             EventType.JOB_IMPORTED, job_lead_id=existing.id, source=raw.source, duplicate=True
         )
         return existing
 
-    fit = score_job(job, rules)
-    flags = detect_red_flags(job, fit, rules)
-    choice = select_variant(job, fit, load_variants())
-
-    matched = sorted({term for c in fit.components for term in c.matched_terms})
-    lead = JobLead(
-        source=raw.source,
-        source_url=raw.source_url,
-        role_title=job.role_title,
-        company=job.company,
-        location=job.location,
-        remote_status=job.remote_status.value,
-        contract_type=job.contract_type.value,
-        compensation_text=job.compensation.text,
-        min_hourly_rate=job.compensation.min_hourly,
-        max_hourly_rate=job.compensation.max_hourly,
-        annual_salary_min=job.compensation.annual_min,
-        annual_salary_max=job.compensation.annual_max,
-        description_raw=job.description_raw,
-        description_clean=job.description_clean,
-        fit_score=fit.total,
-        fit_grade=fit.grade.value,
-        resume_variant=choice.variant_id,
-        risk_level=flags.risk_level.value,
-        red_flags=flags.red_flags,
-        matched_keywords=matched,
-        score_breakdown=[c.model_dump() for c in fit.components],
-    )
-    saved = repo.add(lead)
+    saved = repo.add(analysis.lead.to_job_lead())
 
     audit.record(EventType.JOB_IMPORTED, job_lead_id=saved.id, source=raw.source)
-    audit.record(EventType.JOB_SCORED, job_lead_id=saved.id, total=fit.total, grade=fit.grade.value)
-    audit.record(EventType.RESUME_VARIANT_SELECTED, job_lead_id=saved.id, variant=choice.variant_id)
+    audit.record(
+        EventType.JOB_SCORED,
+        job_lead_id=saved.id,
+        total=analysis.fit.total,
+        grade=analysis.fit.grade.value,
+    )
+    audit.record(
+        EventType.RESUME_VARIANT_SELECTED,
+        job_lead_id=saved.id,
+        variant=analysis.variant.variant_id,
+    )
     return saved

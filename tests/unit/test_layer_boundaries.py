@@ -22,7 +22,18 @@ import pytest
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 PURE_PACKAGES = ["app/parsing", "app/scoring"]
-FORBIDDEN = ("app.llm", "app.tracker", "app.ingest", "app.services")
+FORBIDDEN = (
+    "app.console",
+    "app.ingest",
+    "app.llm",
+    "app.services",
+    "app.sources",
+    "app.tracker",
+    "rich",
+    "sqlalchemy",
+    "sqlmodel",
+    "typer",
+)
 
 
 @pytest.mark.parametrize("package", PURE_PACKAGES)

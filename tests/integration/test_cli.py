@@ -3,6 +3,13 @@ from pathlib import Path
 import pytest
 
 from app.cli import main
+from app.tracker.migrations import (
+    DatabaseConnectionError,
+    DatabaseIntegrityError,
+    DatabasePragmaError,
+    LegacyAdoptionUnsupported,
+    UnknownLegacySchema,
+)
 
 POSTING = """AI Quality Engineer
 Right Skale - Charlotte, NC
@@ -142,7 +149,7 @@ def test_alembic_command_error_prints_actionable_message_not_a_traceback(
     def _boom(_engine):
         raise CommandError("Path doesn't exist: app/tracker/alembic")
 
-    monkeypatch.setattr("app.cli.init_db", _boom)
+    monkeypatch.setattr("app.console.runtime.init_db", _boom)
 
     code = main(["ingest", "--file", str(_write_posting(tmp_path))])
 
@@ -150,6 +157,42 @@ def test_alembic_command_error_prints_actionable_message_not_a_traceback(
     assert code == 1
     assert "Traceback" not in err
     assert "Database migration failed" in err
+
+
+@pytest.mark.parametrize(
+    ("error_type", "safe_code"),
+    [
+        (UnknownLegacySchema, "database_schema_unknown"),
+        (LegacyAdoptionUnsupported, "database_backend_unsupported"),
+        (DatabaseIntegrityError, "database_integrity"),
+        (DatabasePragmaError, "database_safety_configuration"),
+        (DatabaseConnectionError, "database_connection"),
+    ],
+)
+def test_main_returns_safe_stable_database_setup_diagnostics(
+    tmp_path, monkeypatch, capsys, error_type, safe_code,
+):
+    """Every deliberate setup failure is handled without echoing its raw message."""
+    from app.console import runtime
+
+    secret_url = "postgresql://candidate:actual-secret@private.example/jobs"
+    monkeypatch.setenv("DATABASE_URL", f"sqlite:///{tmp_path}/cli.db")
+    monkeypatch.setenv("DATA_DIR", str(tmp_path))
+
+    def fail_engine(_settings):
+        raise error_type(secret_url)
+
+    monkeypatch.setattr(runtime, "create_engine_for", fail_engine)
+
+    code = main(["followups", "--due"])
+
+    captured = capsys.readouterr()
+    assert code == 1
+    assert captured.out == ""
+    assert f"[{safe_code}]" in captured.err
+    assert "actual-secret" not in captured.err
+    assert "private.example" not in captured.err
+    assert "Traceback" not in captured.err
 
 
 def test_followups_due_runs_with_no_applied_jobs(tmp_path, monkeypatch):
@@ -246,7 +289,7 @@ def test_scan_without_credentials_gives_a_clean_message_and_nonzero_exit(
     monkeypatch.setenv("DATABASE_URL", f"sqlite:///{tmp_path}/cli.db")
     monkeypatch.setenv("DATA_DIR", str(tmp_path))
 
-    code = main(["scan"])
+    code = main(["scan-inbox"])
 
     err = capsys.readouterr().err
     assert code == 1
@@ -258,7 +301,7 @@ def test_scan_missing_credentials_does_not_affect_other_commands(tmp_path, monke
     monkeypatch.setenv("DATABASE_URL", f"sqlite:///{tmp_path}/cli.db")
     monkeypatch.setenv("DATA_DIR", str(tmp_path))
 
-    assert main(["scan"]) == 1
+    assert main(["scan-inbox"]) == 1
     capsys.readouterr()
     assert main(["ingest", "--file", str(_write_posting(tmp_path))]) == 0
 
@@ -293,7 +336,7 @@ def _set_imap_env(monkeypatch, tmp_path):
     monkeypatch.setenv("IMAP_HOST", "imap.example.com")
     monkeypatch.setenv("IMAP_USER", "candidate@example.com")
     monkeypatch.setenv("IMAP_PASSWORD", "an-app-specific-password")
-    monkeypatch.setattr("app.cli.ImapMailSource", _FakeImapMailSource)
+    monkeypatch.setattr("app.console.legacy_commands.ImapMailSource", _FakeImapMailSource)
     # `scan_inbox`'s default posting-page fetcher is the real
     # `import_from_url`, which would otherwise make a genuine network
     # request to resolve the fixture's linkedin.com tracking link. This
@@ -305,7 +348,7 @@ def _set_imap_env(monkeypatch, tmp_path):
 def test_scan_with_credentials_reports_a_stub_and_returns_zero(tmp_path, monkeypatch, capsys):
     _set_imap_env(monkeypatch, tmp_path)
 
-    code = main(["scan"])
+    code = main(["scan-inbox"])
 
     output = capsys.readouterr().out
     assert code == 0
@@ -320,14 +363,14 @@ def test_scan_with_credentials_reports_a_stub_and_returns_zero(tmp_path, monkeyp
 def test_scan_dry_run_reports_but_writes_nothing(tmp_path, monkeypatch, capsys):
     _set_imap_env(monkeypatch, tmp_path)
 
-    code = main(["scan", "--dry-run"])
+    code = main(["scan-inbox", "--dry-run"])
 
     output = capsys.readouterr().out
     assert code == 0
     assert "Dry run: nothing was written." in output
 
     # A second, non-dry-run scan must still see the message as unprocessed.
-    code = main(["scan"])
+    code = main(["scan-inbox"])
     output = capsys.readouterr().out
     assert code == 0
     assert "1 postings found" in output
@@ -336,7 +379,7 @@ def test_scan_dry_run_reports_but_writes_nothing(tmp_path, monkeypatch, capsys):
 def test_scan_bad_since_value_reports_a_clean_error(tmp_path, monkeypatch, capsys):
     _set_imap_env(monkeypatch, tmp_path)
 
-    code = main(["scan", "--since", "not-a-duration"])
+    code = main(["scan-inbox", "--since", "not-a-duration"])
 
     err = capsys.readouterr().err
     assert code == 1

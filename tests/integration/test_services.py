@@ -27,10 +27,12 @@ report for the full writeup):
 import pytest
 from sqlmodel import select
 
+from app.documents.resume_variant_selector import load_variants
 from app.domain.enums import ApplicationStatus, Grade
 from app.domain.job import RawSource
 from app.llm.provider import NullProvider
 from app.scoring.scoring_rules import load_rules
+from app.services.analyze_posting import analyze_posting
 from app.services.build_packet import generate_packet
 from app.services.import_job import import_and_score
 from app.services.score_job import rescore
@@ -84,6 +86,22 @@ def test_import_and_score_persists_a_graded_lead(repo):
     assert lead.resume_variant is not None
     assert lead.status is ApplicationStatus.NEW
     assert lead.score_breakdown
+
+
+def test_import_and_score_preserves_deterministic_analysis_values(repo):
+    raw = RawSource(source="manual", raw_text=POSTING)
+    analysis = analyze_posting(raw, load_rules(), load_variants())
+
+    saved = import_and_score(raw, repo, NullProvider(), load_rules())
+
+    assert saved.fit_score == analysis.fit.total
+    assert saved.fit_grade == analysis.fit.grade.value
+    assert saved.risk_level == analysis.risk.risk_level.value
+    assert saved.red_flags == analysis.risk.red_flags
+    assert saved.resume_variant == analysis.variant.variant_id
+    assert saved.matched_keywords == sorted(
+        {term for component in analysis.fit.components for term in component.matched_terms}
+    )
 
 
 def test_high_scoring_job_earns_grade_a(repo):
