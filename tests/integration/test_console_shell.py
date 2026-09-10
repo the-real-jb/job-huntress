@@ -16,10 +16,14 @@ LLM evaluation, RAG validation, hallucination testing. Playwright, API testing, 
 def configure_test_environment(tmp_path, monkeypatch):
     monkeypatch.setenv("DATABASE_URL", f"sqlite:///{tmp_path}/console.db")
     monkeypatch.setenv("DATA_DIR", str(tmp_path))
-    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
-    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
-    for name in ("IMAP_HOST", "IMAP_PORT", "IMAP_USER", "IMAP_PASSWORD", "IMAP_FOLDER"):
-        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("LLM_PROVIDER", "disabled")
+    for name in ("ANTHROPIC_API_KEY", "OPENAI_API_KEY", "GEMINI_API_KEY"):
+        monkeypatch.setenv(name, "test-disabled")
+    monkeypatch.setenv("IMAP_HOST", "")
+    monkeypatch.setenv("IMAP_PORT", "993")
+    monkeypatch.setenv("IMAP_USER", "")
+    monkeypatch.setenv("IMAP_PASSWORD", "")
+    monkeypatch.setenv("IMAP_FOLDER", "INBOX")
 
 
 def test_help_lists_new_groups_and_flat_aliases():

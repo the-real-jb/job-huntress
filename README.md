@@ -37,7 +37,9 @@ Copy `.env.example` to `.env` to configure your environment. **Every variable is
 |---|---|---|
 | `ANTHROPIC_API_KEY` | unset | Optional. Enables LLM-drafted content when `LLM_PROVIDER=anthropic`. |
 | `OPENAI_API_KEY` | unset | Optional. Enables LLM-drafted content when `LLM_PROVIDER=openai`. |
-| `LLM_PROVIDER` | `anthropic` | Which provider to use for the optional LLM-drafted content. |
+| `GEMINI_API_KEY` | unset | Optional. Google AI Studio key used when `LLM_PROVIDER=gemini`. |
+| `GEMINI_MODEL` | `gemini-3.8-flash` | Gemini model used for optional LLM-drafted content. |
+| `LLM_PROVIDER` | `anthropic` | Optional content provider: `anthropic`, `openai`, or `gemini`. |
 | `DATABASE_URL` | `sqlite:///data/job_huntress.db` | Local SQLite database location. |
 | `DATA_DIR` | `data` | Where job posts, exports, packets, and resume variants are stored. |
 | `LOG_LEVEL` | `INFO` | Logging verbosity. |
@@ -48,9 +50,14 @@ Copy `.env.example` to `.env` to configure your environment. **Every variable is
 | `IMAP_FOLDER` | `INBOX` | Folder `scan inbox` reads. |
 | `IMAP_USE_SSL` | `true` | Whether to connect over `IMAP4_SSL`. |
 
-There is no model-name setting — the provider modules pick their own default model.
+Gemini's model is configurable with `GEMINI_MODEL`; the Anthropic and OpenAI adapters retain their
+built-in defaults.
 
 **`openai` is not a project dependency.** It is imported lazily inside `OpenAIProvider`, so it is only needed at runtime if you actually set `LLM_PROVIDER=openai`; run `pip install openai` yourself before doing so, or you'll get an `ImportError` the first time the tool tries to call it.
+
+For Gemini, set `GEMINI_API_KEY`, optionally set `GEMINI_MODEL`, and set
+`LLM_PROVIDER=gemini`. The official `google-genai` SDK is installed with the project. Gemini is used
+only for optional packet drafting and enrichment; ingest and numeric scoring remain deterministic.
 
 *Note: Never commit your `.env` file to version control.*
 

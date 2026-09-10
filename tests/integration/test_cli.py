@@ -24,17 +24,21 @@ def _no_llm_api_keys(monkeypatch):
     """`main()` builds `Settings()` from the real environment (no
     `_env_file=None` override, unlike the `settings` fixture in
     conftest.py), so a developer with a real key in `.env` would otherwise
-    have these tests make live, billed LLM calls. Stripping both provider
-    keys keeps the CLI suite hermetic and proves the "runs with no API key"
-    guarantee rather than relying on the local machine happening to have
-    none configured.
+    have these tests make live, billed LLM calls. Selecting the disabled
+    provider and shadowing every key keeps the CLI suite hermetic and proves
+    the "runs with no API key" guarantee rather than relying on the local
+    machine happening to have none configured.
     """
-    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
-    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    monkeypatch.setenv("LLM_PROVIDER", "disabled")
+    for name in ("ANTHROPIC_API_KEY", "OPENAI_API_KEY", "GEMINI_API_KEY"):
+        monkeypatch.setenv(name, "test-disabled")
     # Same reasoning, for `scan`'s IMAP settings: a developer's real .env
     # must not leak a real mailbox credential into this suite.
-    for name in ("IMAP_HOST", "IMAP_PORT", "IMAP_USER", "IMAP_PASSWORD", "IMAP_FOLDER"):
-        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("IMAP_HOST", "")
+    monkeypatch.setenv("IMAP_PORT", "993")
+    monkeypatch.setenv("IMAP_USER", "")
+    monkeypatch.setenv("IMAP_PASSWORD", "")
+    monkeypatch.setenv("IMAP_FOLDER", "INBOX")
 
 
 def _write_posting(tmp_path):
@@ -50,6 +54,20 @@ def test_ingest_file_prints_score_and_returns_zero(tmp_path, monkeypatch, capsys
     output = capsys.readouterr().out
     assert code == 0
     assert "Grade" in output
+
+
+def test_ingest_does_not_initialize_optional_llm(tmp_path, monkeypatch, capsys):
+    def fail_if_called(settings):
+        raise AssertionError("ingest must not initialize an optional LLM provider")
+
+    monkeypatch.setattr("app.console.legacy_commands.get_provider", fail_if_called)
+    monkeypatch.setenv("DATABASE_URL", f"sqlite:///{tmp_path}/cli.db")
+    monkeypatch.setenv("DATA_DIR", str(tmp_path))
+
+    code = main(["ingest", "--file", str(_write_posting(tmp_path))])
+
+    assert code == 0
+    assert "Grade" in capsys.readouterr().out
 
 
 def test_list_filters_by_status(tmp_path, monkeypatch, capsys):

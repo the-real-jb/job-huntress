@@ -29,8 +29,9 @@ def no_network(monkeypatch) -> None:
 
     monkeypatch.setattr(socket, "create_connection", fail_network)
     monkeypatch.setattr(socket.socket, "connect", fail_network)
-    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
-    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    monkeypatch.setenv("LLM_PROVIDER", "disabled")
+    for name in ("ANTHROPIC_API_KEY", "OPENAI_API_KEY", "GEMINI_API_KEY"):
+        monkeypatch.setenv(name, "test-disabled")
 
 
 def build_runner_with_same_database(cli_env: dict[str, str]) -> CliRunner:

@@ -16,7 +16,7 @@ from app.domain.enums import ApplicationStatus
 from app.ingest.email_alerts import ImapMailSource, MailFetchError
 from app.ingest.job_url_parser import FetchBlocked, ThinExtraction, import_from_url
 from app.ingest.manual_import import import_from_file, import_from_stdin
-from app.llm.provider import get_provider
+from app.llm.provider import NullProvider, get_provider
 from app.security.persisted_value_policy import JsonValue
 from app.services.build_packet import generate_packet
 from app.services.import_job import import_and_score
@@ -140,7 +140,7 @@ def run_inbox(
         context.settings.imap_host,
         context.settings.imap_port,
         context.settings.imap_user,
-        context.settings.imap_password,
+        context.settings.imap_password.get_secret_value(),
         use_ssl=context.settings.imap_use_ssl,
     )
     try:
@@ -195,7 +195,7 @@ def register_legacy_commands(app: typer.Typer) -> None:
         engine = _engine_or_exit(context)
         with session_scope(engine) as session:
             lead = import_and_score(
-                raw, JobRepository(session), get_provider(context.settings), context.rules
+                raw, JobRepository(session), NullProvider(), context.rules
             )
             human = (
                 f"Job {lead.id}: {lead.role_title} — {lead.fit_score}/100 Grade {lead.fit_grade}"

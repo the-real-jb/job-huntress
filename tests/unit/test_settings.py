@@ -18,6 +18,36 @@ def test_settings_reports_llm_available_when_key_present():
     assert s.has_llm is True
 
 
+def test_settings_reports_gemini_available_when_selected_key_present():
+    s = Settings(
+        _env_file=None,
+        llm_provider="gemini",
+        gemini_api_key="test-key",
+        gemini_model="gemini-3.8-flash",
+    )
+    assert s.has_llm is True
+    assert s.gemini_model == "gemini-3.8-flash"
+
+
+def test_settings_repr_redacts_api_keys_and_imap_password():
+    s = Settings(
+        _env_file=None,
+        anthropic_api_key="anthropic-secret",
+        openai_api_key="openai-secret",
+        gemini_api_key="gemini-secret",
+        imap_password="imap-secret",
+    )
+
+    rendered = repr(s)
+    for secret in ("anthropic-secret", "openai-secret", "gemini-secret", "imap-secret"):
+        assert secret not in rendered
+
+
+def test_blank_selected_api_key_is_not_available():
+    s = Settings(_env_file=None, llm_provider="gemini", gemini_api_key="")
+    assert s.has_llm is False
+
+
 # --- Bug 1: relative DATA_DIR/DATABASE_URL must not resolve against cwd ---
 #
 # Before the fix, `data_dir: Path = Path("data")` and

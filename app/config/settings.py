@@ -2,7 +2,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Self
 
-from pydantic import model_validator
+from pydantic import SecretStr, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from sqlalchemy.engine import make_url
 
@@ -43,8 +43,10 @@ def _anchor_sqlite_url(url: str, repo_root: Path) -> str:
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
 
-    anthropic_api_key: str | None = None
-    openai_api_key: str | None = None
+    anthropic_api_key: SecretStr | None = None
+    openai_api_key: SecretStr | None = None
+    gemini_api_key: SecretStr | None = None
+    gemini_model: str = "gemini-3.8-flash"
     llm_provider: str = "anthropic"
     database_url: str = "sqlite:///data/job_huntress.db"
     data_dir: Path = Path("data")
@@ -57,7 +59,7 @@ class Settings(BaseSettings):
     imap_host: str | None = None
     imap_port: int = 993
     imap_user: str | None = None
-    imap_password: str | None = None
+    imap_password: SecretStr | None = None
     imap_folder: str = "INBOX"
     imap_use_ssl: bool = True
 
@@ -80,9 +82,13 @@ class Settings(BaseSettings):
     @property
     def has_llm(self) -> bool:
         if self.llm_provider == "anthropic":
-            return self.anthropic_api_key is not None
+            return self.anthropic_api_key is not None and bool(
+                self.anthropic_api_key.get_secret_value()
+            )
         if self.llm_provider == "openai":
-            return self.openai_api_key is not None
+            return self.openai_api_key is not None and bool(self.openai_api_key.get_secret_value())
+        if self.llm_provider == "gemini":
+            return self.gemini_api_key is not None and bool(self.gemini_api_key.get_secret_value())
         return False
 
     @property
@@ -97,6 +103,7 @@ class Settings(BaseSettings):
             self.imap_host is not None
             and self.imap_user is not None
             and self.imap_password is not None
+            and bool(self.imap_password.get_secret_value())
         )
 
 

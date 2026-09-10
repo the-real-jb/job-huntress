@@ -112,12 +112,14 @@ data, the tool asks you for it rather than filling it in.
 
 ```bash
 cp .env.example .env
-# then set ANTHROPIC_API_KEY=... in .env
+# then set GEMINI_API_KEY=..., GEMINI_MODEL=gemini-3.8-flash,
+# and LLM_PROVIDER=gemini in .env
 ```
 
-All settings are optional: `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `LLM_PROVIDER` (default
-`anthropic`), `DATABASE_URL`, `DATA_DIR`, `LOG_LEVEL`. To use `LLM_PROVIDER=openai` you must
-`pip install openai` separately — it is deliberately not a project dependency.
+All settings are optional: `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GEMINI_API_KEY`,
+`GEMINI_MODEL`, `LLM_PROVIDER` (default `anthropic`), `DATABASE_URL`, `DATA_DIR`, `LOG_LEVEL`.
+Gemini support is installed with the project. To use `LLM_PROVIDER=openai`, install `openai`
+separately — it is deliberately not a project dependency.
 
 ## Where things live
 
