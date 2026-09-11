@@ -11,6 +11,7 @@ dependencies = [
     "trafilatura>=1.12",
     "pyyaml>=6.0",
     "anthropic>=0.40",
+    "google-genai>=2.14,<3",
     "click>=8.1,<9",
     "rich>=14.1,<15",
     "typer>=0.20,<1",

@@ -12,14 +12,14 @@ The LLM never scores: `total_score`/`grade` belong to the deterministic
 rules engine in `app.scoring`. See `app.llm.prompts` for the instructions
 that keep the model out of that lane.
 
-Model ID and client call shape below come from the `claude-api` skill, not
-from memory -- see the Task 15 report for what the skill returned.
+Provider clients are isolated here so deterministic parsing and scoring do
+not import an SDK or make a network request.
 """
 
 from __future__ import annotations
 
 import json
-from typing import Protocol, TypeVar, cast
+from typing import Any, Protocol, TypeVar, cast
 
 from anthropic.types import TextBlock
 from pydantic import BaseModel
@@ -234,11 +234,70 @@ class OpenAIProvider:
         return _parse_structured_response(raw, schema)
 
 
+class GeminiProvider:
+    """Talks to the Gemini API via Google's official ``google-genai`` SDK.
+
+    Interactions are stateless (``store=False``), and structured requests
+    use Gemini's native JSON-schema response format instead of relying only
+    on prompt wording.
+    """
+
+    def __init__(self, api_key: str, model: str) -> None:
+        try:
+            from google import genai
+        except ImportError as exc:
+            raise LLMFailed("Gemini SDK is unavailable; install google-genai") from exc
+
+        self._client: Any = genai.Client(api_key=api_key)
+        self._model = model
+
+    def _request(
+        self,
+        prompt: str,
+        response_format: dict[str, Any] | None = None,
+    ) -> str:
+        request: dict[str, Any] = {
+            "model": self._model,
+            "input": prompt,
+            "store": False,
+        }
+        if response_format is not None:
+            request["response_format"] = response_format
+
+        try:
+            response = self._client.interactions.create(**request)
+        except Exception as exc:
+            # SDK messages can echo request details. Keep the exception type
+            # for diagnosis without returning prompts or credentials to logs.
+            raise LLMFailed(f"Gemini request failed: {type(exc).__name__}") from exc
+
+        output_text = getattr(response, "output_text", None)
+        if not isinstance(output_text, str) or not output_text:
+            raise LLMFailed("Gemini response contained no text")
+        return output_text
+
+    def complete_text(self, prompt: str) -> str:
+        return self._request(prompt)
+
+    def complete_structured(self, prompt: str, schema: type[T]) -> T:
+        raw = self._request(
+            prompt,
+            response_format={
+                "type": "text",
+                "mime_type": "application/json",
+                "schema": schema.model_json_schema(),
+            },
+        )
+        return _parse_structured_response(raw, schema)
+
+
 def get_provider(settings: Settings) -> LLMProvider:
     if not settings.has_llm:
         return NullProvider()
     if settings.llm_provider == "anthropic" and settings.anthropic_api_key:
-        return AnthropicProvider(settings.anthropic_api_key)
+        return AnthropicProvider(settings.anthropic_api_key.get_secret_value())
     if settings.llm_provider == "openai" and settings.openai_api_key:
-        return OpenAIProvider(settings.openai_api_key)
+        return OpenAIProvider(settings.openai_api_key.get_secret_value())
+    if settings.llm_provider == "gemini" and settings.gemini_api_key:
+        return GeminiProvider(settings.gemini_api_key.get_secret_value(), settings.gemini_model)
     return NullProvider()

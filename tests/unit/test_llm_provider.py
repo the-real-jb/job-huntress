@@ -1,3 +1,6 @@
+import sys
+from types import ModuleType, SimpleNamespace
+
 import pytest
 from anthropic.types import TextBlock
 from pydantic import BaseModel
@@ -10,6 +13,7 @@ from app.domain.variants import LLMEnhancement
 from app.llm.prompts import cover_letter_prompt, enhancement_prompt, recruiter_message_prompt
 from app.llm.provider import (
     AnthropicProvider,
+    LLMFailed,
     LLMUnavailable,
     NullProvider,
     get_provider,
@@ -31,13 +35,101 @@ def test_get_provider_returns_null_when_no_key_configured():
 
 
 def test_get_provider_returns_anthropic_when_key_present():
-    provider = get_provider(Settings(_env_file=None, anthropic_api_key="sk-test"))
+    provider = get_provider(
+        Settings(_env_file=None, llm_provider="anthropic", anthropic_api_key="sk-test")
+    )
     assert type(provider).__name__ == "AnthropicProvider"
 
 
 def test_get_provider_returns_null_when_openai_selected_without_openai_key():
     settings = Settings(_env_file=None, llm_provider="openai", anthropic_api_key="sk-test")
     assert isinstance(get_provider(settings), NullProvider)
+
+
+def _gemini_settings() -> Settings:
+    return Settings(
+        _env_file=None,
+        llm_provider="gemini",
+        gemini_api_key="test-key",
+        gemini_model="gemini-3.8-flash",
+    )
+
+
+def _install_fake_gemini(monkeypatch, interactions):
+    fake_client = SimpleNamespace(interactions=interactions)
+    fake_google = ModuleType("google")
+    fake_google.genai = SimpleNamespace(Client=lambda *, api_key: fake_client)  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "google", fake_google)
+    return fake_client
+
+
+def test_get_provider_returns_gemini_and_completes_text(monkeypatch):
+    calls: list[dict[str, object]] = []
+
+    class FakeInteractions:
+        def create(self, **kwargs):
+            calls.append(kwargs)
+            return SimpleNamespace(output_text="Gemini response")
+
+    _install_fake_gemini(monkeypatch, FakeInteractions())
+    provider = get_provider(_gemini_settings())
+
+    assert type(provider).__name__ == "GeminiProvider"
+    assert provider.complete_text("hello") == "Gemini response"
+    assert calls == [
+        {"model": "gemini-3.8-flash", "input": "hello", "store": False},
+    ]
+
+
+def test_gemini_complete_structured_uses_native_json_schema(monkeypatch):
+    calls: list[dict[str, object]] = []
+
+    class FakeInteractions:
+        def create(self, **kwargs):
+            calls.append(kwargs)
+            return SimpleNamespace(output_text='{"value": 7}')
+
+    _install_fake_gemini(monkeypatch, FakeInteractions())
+    provider = get_provider(_gemini_settings())
+
+    assert provider.complete_structured("choose", _Choice) == _Choice(value=7)
+    assert calls == [
+        {
+            "model": "gemini-3.8-flash",
+            "input": "choose",
+            "store": False,
+            "response_format": {
+                "type": "text",
+                "mime_type": "application/json",
+                "schema": _Choice.model_json_schema(),
+            },
+        }
+    ]
+
+
+def test_gemini_wraps_sdk_failures_without_exposing_provider_message(monkeypatch):
+    class FakeInteractions:
+        def create(self, **kwargs):
+            raise RuntimeError("provider echoed a sensitive request")
+
+    _install_fake_gemini(monkeypatch, FakeInteractions())
+    provider = get_provider(_gemini_settings())
+
+    with pytest.raises(LLMFailed, match="Gemini request failed: RuntimeError") as exc_info:
+        provider.complete_text("hello")
+    assert "sensitive request" not in str(exc_info.value)
+
+
+def test_gemini_rejects_empty_text_response(monkeypatch):
+    class FakeInteractions:
+        def create(self, **kwargs):
+            return SimpleNamespace(output_text="")
+
+    _install_fake_gemini(monkeypatch, FakeInteractions())
+    provider = get_provider(_gemini_settings())
+
+    with pytest.raises(LLMFailed, match="Gemini response contained no text"):
+        provider.complete_text("hello")
 
 
 def test_enhancement_prompt_contains_job_and_score_context():
