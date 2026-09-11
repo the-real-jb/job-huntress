@@ -27,7 +27,7 @@ A human-in-the-loop automation system that helps identify, score, tailor, track,
    ```bash
    pip install -e ".[dev]"
    ```
-5. (Optional) Copy `.env.example` to `.env` if you want LLM-drafted prose. **No key is required to run the tool** — see below.
+5. (Optional) Copy `.env.example` to `.env` if you want LLM-drafted prose or enrichment. **No key is required to run the tool** — see below.
 
 ## 🗝️ Environment Variables
 
@@ -59,6 +59,13 @@ For Gemini, set `GEMINI_API_KEY`, optionally set `GEMINI_MODEL`, and set
 `LLM_PROVIDER=gemini`. The official `google-genai` SDK is installed with the project. Gemini is used
 only for optional packet drafting and enrichment; ingest and numeric scoring remain deterministic.
 
+**LLM data boundary.** The core ingest, parsing, scoring, and tracking loop is local and does not
+need an API key. `packet --enrich` is different: when it runs, the selected provider receives the
+job description, company/role context, and the contents of `data/resumes/resume.json`. Create that
+exact, gitignored file yourself if you want résumé-aware enrichment; no résumé is bundled with this
+repository. Review the provider's terms before enabling enrichment and treat generated text as a
+draft that requires human fact-checking.
+
 *Note: Never commit your `.env` file to version control.*
 
 ## 🚀 What the tool does
@@ -68,7 +75,7 @@ only for optional packet drafting and enrichment; ingest and numeric scoring rem
 - **Scores role fit** based on location, compensation, skills (QA, AI/LLM, Fintech/Security).
 - **Recommends resume variants** best suited to the job requirements.
 - **Optionally drafts application materials** with an LLM (tailored summaries, positioning notes, recruiter messages) — only when an API key is configured; otherwise the packet still generates with the deterministic content and simply omits the LLM prose.
-- **Optionally enriches with company recon** (`packet --enrich`): a company-recon-aware cover letter plus a research checklist of things the LLM could not verify from training data and wants you to check yourself. Reads your résumé from `data/resumes/resume.json` — a gitignored, local-only file you create; it is never committed and no résumé ships with this repo. The LLM is instructed to request missing résumé/company information rather than invent it.
+- **Optionally enriches with company recon** (`packet --enrich`): a company-recon-aware cover letter plus a research checklist of things the LLM could not verify from training data and wants you to check yourself. Reads your résumé from `data/resumes/resume.json` — a gitignored file you create; it is sent to the selected provider only when enrichment is explicitly requested. The LLM is instructed to request missing résumé/company information rather than invent it, but every generated claim still needs human review.
 - **Tracks applications** in a local SQLite database with statuses and follow-up dates.
 
 ## 💻 CLI Usage
@@ -120,10 +127,10 @@ python -m app packet --job-id <id> --cover-letter
 #         Review it, then apply manually. This tool never submits applications.
 
 # Add --enrich for a company-recon-aware cover letter plus a "Research Checklist" of things
-# to verify yourself before applying. Requires an API key, the job's company name to be known,
-# and a résumé at data/resumes/resume.json (gitignored -- create it yourself; the LLM never
-# invents résumé content, only requests what it needs). With any of those missing, the packet
-# still generates normally, with a note explaining what did not run -- never an error.
+# to verify yourself before applying. It requires a configured provider/API key, the job's company
+# name to be known, and a résumé at data/resumes/resume.json (gitignored -- create it yourself).
+# With any of those missing, the packet still generates normally, with a note explaining what did
+# not run -- never an error.
 python -m app packet --job-id <id> --enrich
 
 # List stored jobs, optionally filtered by status and/or grade
@@ -179,21 +186,23 @@ python -m app status --job-id <id> --set applied
 
 **`ingest --url` expectations.** It respects `robots.txt` and never renders JavaScript, bypasses a CAPTCHA, or scrapes behind a login — this is intended behavior, not a missing feature. In practice that means it succeeds on ATS-hosted postings (Greenhouse, Lever, Workday, and similar) and fails politely on major job boards that return a JS-only shell or a 403 to a plain fetch. On failure it raises an error telling you to paste the description instead — use `ingest --stdin` or `ingest --file`.
 
-## 📊 Dashboard Usage
+## 🖥️ Current interface
 
-A Streamlit dashboard will be available (in Phase 2) for visual management of the job queue, score distributions, and application tracking.
+The supported interface is the `huntress`/`python -m app` CLI. There is no web dashboard in this
+repository; use the CLI's `jobs`, `review`, `list`, and `followups` commands to inspect the queue.
 
 ## 🔒 Data Privacy Notes
 
 - **Local-first storage**: Application tracking runs entirely on local SQLite.
 - **PII redaction**: Logging automatically redacts emails, phone numbers, and addresses.
-- **No raw data in telemetry**: API keys and raw resume data are kept strictly local.
+- **Provider boundary**: API keys remain local. Résumé data remains local unless you explicitly run
+  `packet --enrich`, which sends the résumé and job context to the configured LLM provider.
 
 ## ✅ Example Workflow
 
 1. User finds a job posting for "AI Quality & Governance Engineer."
 2. User copies the job URL into the CLI (`python -m app ingest --url ...`).
-3. App parses the role, scores it 91/100, and marks it as Grade A.
+3. App parses the role, computes a deterministic fit score, and assigns the corresponding grade.
 4. App recommends the "AI Quality Engineer / LLM Evaluation" resume variant.
 5. User runs the packet command (`python -m app packet --job-id ...`), generating a recruiter message, tailored resume summary, application notes, and a manual apply checklist.
 6. User reviews the materials and manually applies to the job.
@@ -204,7 +213,8 @@ A Streamlit dashboard will be available (in Phase 2) for visual management of th
    python -m app status --job-id <id> --set drafted
    python -m app status --job-id <id> --set applied
    ```
-8. App schedules a follow-up reminder in 5 business days from the "applied" date.
+8. App records a provisional follow-up date from the "applied" transition; use `followups` to review
+   the queue rather than expecting a background notification service.
 
 ## 🧪 Testing Instructions
 
@@ -215,6 +225,12 @@ pytest --cov=app tests/
 Verify type strictness with mypy:
 ```bash
 mypy --strict app/
+```
+The full-project check currently reports three pre-existing Click typing errors in
+`app/console/review_commands.py`. Strict-check the changed modules separately when validating a
+provider or CLI change:
+```bash
+mypy --strict app/config/settings.py app/llm/provider.py app/console/legacy_commands.py
 ```
 Check code formatting with Ruff:
 ```bash

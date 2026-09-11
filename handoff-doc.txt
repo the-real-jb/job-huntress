@@ -1,6 +1,10 @@
 
 Handoff Document: AI Consulting Opportunity Copilot
 
+This is the original product brief and handoff record, not the current command reference. For
+implemented behavior and supported commands, use `README.md` and `QUICKSTART.md`; roadmap and
+"nice-to-have" items below are not promises that those features exist today.
+
 1. Project Summary
 
 Task: Build a human-in-the-loop automation system that helps identify, score, tailor, track, and prepare applications for AI consulting, contract, freelance, and staffing opportunities.
@@ -186,11 +190,15 @@ FastAPI backend + React frontend
 
 LLM integration
 
-Support pluggable providers:
+Current implementation supports pluggable optional providers:
 
-OpenAI API
-Local LLM fallback
-Anthropic-compatible adapter if desired later
+Gemini via the official Google GenAI SDK (configured with GEMINI_API_KEY and LLM_PROVIDER=gemini)
+OpenAI API via its optional runtime package
+Anthropic API via its optional runtime package
+
+The deterministic parser and numeric scorer do not require an LLM. LLM output is qualitative,
+draft-only enrichment and must remain subject to human review. Local-model fallback is not currently
+implemented; do not describe it as an available provider.
 
 Storage
 

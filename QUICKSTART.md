@@ -1,20 +1,21 @@
 # Quickstart
 
 Everything below runs with **no API key**. Scoring, parsing, variant selection, and packet
-export are all deterministic — a key only adds optional LLM-drafted prose.
+export are deterministic — a key only adds optional LLM-drafted prose or résumé-aware enrichment.
 
 ## One-time setup
 
 ```bash
-cd ~/Documents/code-projects/job-huntress
-uv venv --python 3.12 .venv          # or: python3 -m venv .venv
-uv pip install --python .venv/bin/python -e ".[dev]"
+cd /path/to/job-huntress
+python3 -m venv .venv                 # Python 3.11 or newer
+source .venv/bin/activate
+python -m pip install -e ".[dev]"
 ```
 
 Add a shell alias so you are not typing the venv path every time:
 
 ```bash
-alias jh='/Users/jb/Documents/code-projects/job-huntress/.venv/bin/python -m app'
+alias jh='python -m app'              # run this after activating .venv
 ```
 
 The CLI works from any directory once that alias is set: a relative `DATABASE_URL` or `DATA_DIR`
@@ -73,8 +74,11 @@ the score breakdown, the recommended résumé variant and why, the skills to lea
 red-flag notes, a recruiter message, an optional cover letter, a manual application checklist,
 and a provisional follow-up date.
 
-Add `--enrich` if you have an API key configured — it adds a research checklist of things to
-verify about the company before you apply. Without a key it says so plainly and skips.
+Add `--enrich` after configuring Gemini (or another supported provider) and creating
+`data/resumes/resume.json`. It adds a résumé-aware company-recon draft and a research checklist of
+things to verify before you apply. The résumé and job context are sent to the selected provider
+only for this explicit command. Without the required provider, company name, or résumé file, the
+packet says what was skipped and still completes.
 
 **4. Track it.**
 
@@ -106,7 +110,8 @@ jh export --job-id <id>
 It never submits an application, never sends a message, never scrapes behind a login, and never
 invents experience you do not have. Every artifact is a draft for you to review and send
 yourself. Where a résumé or company claim cannot be grounded in the posting or your own résumé
-data, the tool asks you for it rather than filling it in.
+data, the tool asks you for it rather than filling it in. Still fact-check every generated artifact
+before using it.
 
 ## Optional: enable the LLM layer
 
@@ -121,6 +126,11 @@ All settings are optional: `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GEMINI_API_KE
 Gemini support is installed with the project. To use `LLM_PROVIDER=openai`, install `openai`
 separately — it is deliberately not a project dependency.
 
+For Gemini enrichment, set `GEMINI_API_KEY`, optionally set `GEMINI_MODEL`, set
+`LLM_PROVIDER=gemini`, and save your résumé JSON as the exact path `data/resumes/resume.json`.
+That file is gitignored and is not bundled with the repository. Do not enable enrichment unless you
+are comfortable sending that résumé and the job context to the selected provider.
+
 ## Where things live
 
 The database always lives under the **repository root** — the directory containing
@@ -131,6 +141,7 @@ The database always lives under the **repository root** — the directory contai
 |---|---|
 | `data/job_huntress.db` | SQLite tracker (created on first run, chmod 0700), always resolved from the repo root |
 | `data/application_packets/<job-id>/` | Generated packets |
+| `data/resumes/resume.json` | Optional local résumé input for `packet --enrich` (gitignored) |
 | `config/scoring_rules.yml` | Weights, keyword lists, grade bands — tune scoring here, no code change |
 | `templates/resume_summary_variants.yml` | Your five résumé variants |
 
@@ -140,4 +151,11 @@ The database always lives under the **repository root** — the directory contai
 .venv/bin/pytest -q
 .venv/bin/ruff check .
 .venv/bin/mypy --strict app/
+```
+
+The full strict check currently reports three pre-existing Click typing errors in
+`app/console/review_commands.py`; provider/CLI changes can be checked with:
+
+```bash
+.venv/bin/mypy --strict app/config/settings.py app/llm/provider.py app/console/legacy_commands.py
 ```
