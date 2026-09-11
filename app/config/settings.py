@@ -47,7 +47,7 @@ class Settings(BaseSettings):
     openai_api_key: SecretStr | None = None
     gemini_api_key: SecretStr | None = None
     gemini_model: str = "gemini-3.8-flash"
-    llm_provider: str = "anthropic"
+    llm_provider: str = "gemini"
     database_url: str = "sqlite:///data/job_huntress.db"
     data_dir: Path = Path("data")
     log_level: str = "INFO"

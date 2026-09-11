@@ -35,7 +35,9 @@ def test_get_provider_returns_null_when_no_key_configured():
 
 
 def test_get_provider_returns_anthropic_when_key_present():
-    provider = get_provider(Settings(_env_file=None, anthropic_api_key="sk-test"))
+    provider = get_provider(
+        Settings(_env_file=None, llm_provider="anthropic", anthropic_api_key="sk-test")
+    )
     assert type(provider).__name__ == "AnthropicProvider"
 
 

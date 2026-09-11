@@ -122,7 +122,7 @@ cp .env.example .env
 ```
 
 All settings are optional: `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GEMINI_API_KEY`,
-`GEMINI_MODEL`, `LLM_PROVIDER` (default `anthropic`), `DATABASE_URL`, `DATA_DIR`, `LOG_LEVEL`.
+`GEMINI_MODEL`, `LLM_PROVIDER` (default `gemini`), `DATABASE_URL`, `DATA_DIR`, `LOG_LEVEL`.
 Gemini support is installed with the project. To use `LLM_PROVIDER=openai`, install `openai`
 separately — it is deliberately not a project dependency.
 
