@@ -39,7 +39,7 @@ Copy `.env.example` to `.env` to configure your environment. **Every variable is
 | `OPENAI_API_KEY` | unset | Optional. Enables LLM-drafted content when `LLM_PROVIDER=openai`. |
 | `GEMINI_API_KEY` | unset | Optional. Google AI Studio key used when `LLM_PROVIDER=gemini`. |
 | `GEMINI_MODEL` | `gemini-3.8-flash` | Gemini model used for optional LLM-drafted content. |
-| `LLM_PROVIDER` | `anthropic` | Optional content provider: `anthropic`, `openai`, or `gemini`. |
+| `LLM_PROVIDER` | `gemini` | Optional content provider: `anthropic`, `openai`, or `gemini`. |
 | `DATABASE_URL` | `sqlite:///data/job_huntress.db` | Local SQLite database location. |
 | `DATA_DIR` | `data` | Where job posts, exports, packets, and resume variants are stored. |
 | `LOG_LEVEL` | `INFO` | Logging verbosity. |
