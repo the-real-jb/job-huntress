@@ -191,6 +191,14 @@ python -m app status --job-id <id> --set applied
 The supported interface is the `huntress`/`python -m app` CLI. There is no web dashboard in this
 repository; use the CLI's `jobs`, `review`, `list`, and `followups` commands to inspect the queue.
 
+## 🧰 Repository-local agent skills
+
+The repository includes the `acquire-codebase-knowledge` skill in both `.agents/skills/` and
+`.claude/skills/` so the same codebase-discovery workflow is available to the supported agent
+tooling. The copies are intentionally kept in sync. These files are project tooling, not runtime
+application dependencies. Local Claude settings (`.claude/settings.local.json`), caches, editor
+metadata, credentials, and résumé data remain untracked and must not be committed.
+
 ## 🔒 Data Privacy Notes
 
 - **Local-first storage**: Application tracking runs entirely on local SQLite.

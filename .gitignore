@@ -18,6 +18,10 @@ data/resumes/
 conductor/
 .DS_Store
 
+# Local agent/editor state; repository-owned skill definitions live under .agents/ and
+# .claude/skills/ and are intentionally tracked.
+.claude/settings.local.json
+
 # Real résumé PII (owner's name, email, city, LinkedIn) that was committed
 # by mistake and is being purged from git history in a separate step.
 # Nothing in app/ references either path -- see app/documents/resume_loader.py
