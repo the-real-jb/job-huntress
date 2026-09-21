@@ -234,5 +234,5 @@ mypy --strict app/config/settings.py app/llm/provider.py app/console/legacy_comm
 ```
 Check code formatting with Ruff:
 ```bash
-ruff check .
+ruff check app tests
 ```

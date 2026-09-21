@@ -149,7 +149,7 @@ The database always lives under the **repository root** — the directory contai
 
 ```bash
 .venv/bin/pytest -q
-.venv/bin/ruff check .
+.venv/bin/ruff check app tests
 .venv/bin/mypy --strict app/
 ```
 
