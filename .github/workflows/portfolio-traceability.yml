@@ -1,0 +1,36 @@
+name: Portfolio traceability inventory
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '17 12 * * 1'
+
+permissions:
+  contents: read
+  issues: read
+
+jobs:
+  inventory:
+    name: Read-only portfolio issue inventory
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Collect labeled issues
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          mkdir -p reports
+          gh api "repos/$REPO/issues?state=all&labels=portfolio-modernization&per_page=100" --paginate --jq '.[] | select(.pull_request == null) | {number,title,state,html_url,labels:[.labels[].name],updated_at}' | jq -s '.' > reports/portfolio-issues.json
+          jq -r '["number","title","state","url"],(.[] | [.number,.title,.state,.html_url]) | @tsv' reports/portfolio-issues.json > reports/portfolio-issues.tsv
+          echo "Inventory count: $(jq length reports/portfolio-issues.json)"
+          echo "Read-only inventory of portfolio issues in $REPO" >> "$GITHUB_STEP_SUMMARY"
+          echo "Total: $(jq length reports/portfolio-issues.json)" >> "$GITHUB_STEP_SUMMARY"
+          echo "Cross-repository Project #4 membership is not checked by this workflow." >> "$GITHUB_STEP_SUMMARY"
+      - name: Upload evidence
+        uses: actions/upload-artifact@v4
+        with:
+          name: portfolio-issues-inventory
+          path: reports/
+          retention-days: 30
